@@ -11,6 +11,9 @@ sin jugar) vuelve el banner con los ganadores y las apuestas en marcha.
 
 Toda compra pide confirmación. El admin lo configura todo con `.noah gachapon admin` y
 cualquiera puede verlo con `.noah gachapon rules`.
+
+Todos los comandos son subcomandos del grupo (`.noah gachapon roulette`, `profile`,
+`bets`, `give`, `top`…) y `.nachapon` es su atajo con los mismos subcomandos.
 """
 
 import asyncio
@@ -58,15 +61,16 @@ HELP = register_help(
             HelpSection(
                 "Jugar",
                 (
-                    HelpEntry(".noah gachapon", "Saca el banner en este canal. También `.nachapon`."),
-                    HelpEntry(".noah roulette", "Saca el banner y coge el turno de ruleta."),
-                    HelpEntry(".noah gacha", "Saca el banner y coge el turno de gacha."),
-                    HelpEntry(".noah profile [@usuario]", "Monedas, horas en VC, pity, tiradas e inventario."),
-                    HelpEntry(".noah bets", "Apuestas en marcha, con enlace a cada una."),
-                    HelpEntry(".noah give @usuario <cantidad>", "Pasa monedas a otra persona (pide confirmación)."),
-                    HelpEntry(".noah top", "Quién tiene más monedas."),
+                    HelpEntry(".noah gachapon", "Saca el banner en este canal."),
+                    HelpEntry(".noah gachapon roulette", "Saca el banner y coge el turno de ruleta."),
+                    HelpEntry(".noah gachapon gacha", "Saca el banner y coge el turno de gacha."),
+                    HelpEntry(".noah gachapon profile [@usuario]", "Monedas, horas en VC, pity, tiradas e inventario."),
+                    HelpEntry(".noah gachapon bets", "Apuestas en marcha, con enlace a cada una."),
+                    HelpEntry(".noah gachapon give @usuario <cantidad>", "Pasa monedas a otra persona (pide confirmación)."),
+                    HelpEntry(".noah gachapon top", "Quién tiene más monedas."),
                     HelpEntry(".noah gachapon rules", "Rarezas, premios y probabilidades actuales."),
                 ),
+                text="-# Atajo: `.nachapon` en lugar de `.noah gachapon`, p. ej. `.nachapon roulette`.",
             ),
             HelpSection(
                 "Admin",
@@ -215,7 +219,7 @@ def _bets_text(guild: discord.Guild, store: gp.GachaponStore) -> str:
         else:
             lines.append(f"{title}{mark} · `{pot}p`")
     if len(bets) > 6:
-        lines.append(f"-# y {len(bets) - 6} más · `.noah bets`")
+        lines.append(f"-# y {len(bets) - 6} más · `.nachapon bets`")
     return "\n".join(lines)
 
 
@@ -682,24 +686,24 @@ class ConfirmView(discord.ui.LayoutView):
 # Comandos (lista privada)
 
 COMMANDS_LIST = (
-    (".noah profile [@usuario]", "Tus monedas, horas en VC, pity, tiradas e inventario"),
-    (".noah bets", "Apuestas en marcha, con enlace a cada una"),
-    (".noah give @usuario 50", "Pasar monedas a otra persona"),
-    (".noah roulette", "Sacar el banner con tu turno de ruleta"),
-    (".noah gacha", "Sacar el banner con tu turno de gacha"),
-    (".noah gachapon", "Sacar el banner en este canal · también .nachapon"),
-    (".noah top", "Quién tiene más monedas"),
-    (".noah gachapon rules", "Rarezas, premios y probabilidades actuales"),
+    (".nachapon", "Sacar el banner en este canal"),
+    (".nachapon profile [@usuario]", "Tus monedas, horas en VC, pity, tiradas e inventario"),
+    (".nachapon bets", "Apuestas en marcha, con enlace a cada una"),
+    (".nachapon give @usuario 50", "Pasar monedas a otra persona"),
+    (".nachapon roulette", "Sacar el banner con tu turno de ruleta"),
+    (".nachapon gacha", "Sacar el banner con tu turno de gacha"),
+    (".nachapon top", "Quién tiene más monedas"),
+    (".nachapon rules", "Rarezas, premios y probabilidades actuales"),
 )
 
 
 def build_commands_view(admin: bool) -> discord.ui.LayoutView:
     lines = [f"`{usage}`\n-# {text}" for usage, text in COMMANDS_LIST]
     if admin:
-        lines.append("`.noah gachapon admin` 🔒\n-# Panel para editar banner, rarezas, premios y precios")
+        lines.append("`.nachapon admin` 🔒\n-# Panel para editar banner, rarezas, premios y precios")
     view = discord.ui.LayoutView(timeout=None)
     box = discord.ui.Container(accent_color=GREY)
-    box.add_item(discord.ui.TextDisplay("### Comandos\n" + "\n".join(lines)))
+    box.add_item(discord.ui.TextDisplay("### Comandos\n-# `.nachapon` es el atajo de `.noah gachapon`.\n" + "\n".join(lines)))
     view.add_item(box)
     return view
 
@@ -1580,26 +1584,22 @@ def register_gachapon_commands(bot: commands.Bot, noah_group: commands.Group) ->
         async with ctx.typing():
             await post_banner(bot, ctx.channel, ctx.guild, ctx.author if mode != "idle" else None, mode)
 
-    @noah_group.group(name="gachapon", invoke_without_command=True)
-    async def gachapon(ctx: commands.Context) -> None:
+    # Todo vive dentro del grupo: `.noah gachapon <sub>` y su atajo `.nachapon <sub>`.
+    # Un comando de discord.py solo puede tener un padre, así que cada subcomando se
+    # registra dos veces a partir de la misma función.
+
+    async def banner(ctx: commands.Context) -> None:
         await _send_banner(ctx)
 
-    @bot.command(name="nachapon")
-    async def nachapon(ctx: commands.Context) -> None:
-        await _send_banner(ctx)
-
-    @gachapon.command(name="help")
-    async def gachapon_help(ctx: commands.Context) -> None:
+    async def help_(ctx: commands.Context) -> None:
         await send_help(ctx, "gachapon")
 
-    @gachapon.command(name="rules")
-    async def gachapon_rules(ctx: commands.Context) -> None:
+    async def rules(ctx: commands.Context) -> None:
         if ctx.guild is None:
             return
         await ctx.send(view=build_rules_view(_store(bot).config(ctx.guild.id)), allowed_mentions=NO_MENTIONS)
 
-    @gachapon.command(name="admin")
-    async def gachapon_admin(ctx: commands.Context) -> None:
+    async def admin(ctx: commands.Context) -> None:
         if ctx.guild is None:
             return
         if not _is_admin(ctx.author):
@@ -1607,22 +1607,18 @@ def register_gachapon_commands(bot: commands.Bot, noah_group: commands.Group) ->
             return
         await ctx.send(view=AdminOpenView(bot))
 
-    @noah_group.command(name="roulette")
     async def roulette(ctx: commands.Context) -> None:
         await _send_banner(ctx, "roulette")
 
-    @noah_group.command(name="gacha")
     async def gacha(ctx: commands.Context) -> None:
         await _send_banner(ctx, "gacha")
 
-    @noah_group.command(name="profile")
     async def profile(ctx: commands.Context, member: discord.Member | None = None) -> None:
         if ctx.guild is None:
             return
         target = member or ctx.author
         await ctx.send(view=build_profile_view(ctx.guild, _store(bot), target), allowed_mentions=NO_MENTIONS)
 
-    @noah_group.command(name="bets")
     async def bets(ctx: commands.Context) -> None:
         if ctx.guild is None:
             return
@@ -1632,7 +1628,6 @@ def register_gachapon_commands(bot: commands.Bot, noah_group: commands.Group) ->
         view.add_item(box)
         await ctx.send(view=view, allowed_mentions=NO_MENTIONS)
 
-    @noah_group.command(name="top")
     async def top(ctx: commands.Context) -> None:
         if ctx.guild is None:
             return
@@ -1644,12 +1639,11 @@ def register_gachapon_commands(bot: commands.Bot, noah_group: commands.Group) ->
         view.add_item(box)
         await ctx.send(view=view, allowed_mentions=NO_MENTIONS)
 
-    @noah_group.command(name="give")
     async def give(ctx: commands.Context, member: discord.Member | None = None, amount: int | None = None) -> None:
         if ctx.guild is None:
             return
         if member is None or amount is None or amount <= 0:
-            await ctx.send("Usa `.noah give @persona cantidad`, por ejemplo `.noah give @Marco 50`.")
+            await ctx.send("Usa `.nachapon give @persona cantidad`, por ejemplo `.nachapon give @Marco 50`.")
             return
         if member.bot or member.id == ctx.author.id:
             await ctx.send("❌ Elige a otra persona.")
@@ -1674,3 +1668,22 @@ def register_gachapon_commands(bot: commands.Bot, noah_group: commands.Group) ->
 
         view.on_confirm = _do
         await ctx.send(view=view, allowed_mentions=NO_MENTIONS)
+
+    subcommands = {
+        "roulette": roulette,
+        "gacha": gacha,
+        "profile": profile,
+        "bets": bets,
+        "give": give,
+        "top": top,
+        "rules": rules,
+        "admin": admin,
+        "help": help_,
+    }
+    groups = (
+        noah_group.group(name="gachapon", invoke_without_command=True)(banner),
+        bot.group(name="nachapon", invoke_without_command=True)(banner),
+    )
+    for group in groups:
+        for name, callback in subcommands.items():
+            group.command(name=name)(callback)
