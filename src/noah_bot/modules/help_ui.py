@@ -34,6 +34,7 @@ INDEX_ORDER = (
     "confess",
     "billboard",
     "sports",
+    "gachapon",
     "presentations",
     "waifu",
     "waifuracer",

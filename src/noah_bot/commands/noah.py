@@ -11,6 +11,7 @@ from noah_bot.commands.autogami import register_autogami_commands
 from noah_bot.commands.billboard import register_billboard_commands
 from noah_bot.commands.confess import register_confess_commands
 from noah_bot.commands.council import register_council_commands
+from noah_bot.commands.gachapon import register_gachapon_commands
 from noah_bot.commands.guard import register_guard_commands
 from noah_bot.commands.modlog import register_modlog_commands
 from noah_bot.commands.rules import register_rules_commands
@@ -750,4 +751,5 @@ def register_noah_commands(bot: commands.Bot) -> None:
     register_modlog_commands(bot, noah)
     register_rules_commands(bot, noah)
     register_stickers_commands(bot, noah)
+    register_gachapon_commands(bot, noah)
     register_ai_commands(bot, noah)

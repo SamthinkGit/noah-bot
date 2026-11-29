@@ -11,6 +11,7 @@ from noah_bot.modules.confessions import ConfessionsStore
 from noah_bot.modules.council import CouncilStore
 from noah_bot.modules.daily_stats import DailyStatsManager
 from noah_bot.modules.discord_formatter import UserEmojiManager
+from noah_bot.modules.gachapon import GachaponStore
 from noah_bot.modules.guard import GuardStore
 from noah_bot.modules.leaderboard import Leaderboard
 from noah_bot.modules.modlog import ModlogStore
@@ -54,6 +55,7 @@ class BotContext:
     modlog: ModlogStore = field(default_factory=ModlogStore)
     rules: RulesStore = field(default_factory=RulesStore)
     stickers: StickersStore = field(default_factory=StickersStore)
+    gachapon: GachaponStore = field(default_factory=GachaponStore)
     waifu_manager: WaifuGameManager = field(
         default_factory=lambda: WaifuGameManager(json_path="waifu_game.json")
     )
