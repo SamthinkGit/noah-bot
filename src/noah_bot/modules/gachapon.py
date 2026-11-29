@@ -41,6 +41,69 @@ MAX_BANNERS = 12  # banners por servidor que se mantienen al día
 MAX_RARITIES = 8
 MAX_REWARDS = 25  # límite de opciones de un desplegable de Discord
 DEST_ID = "dest"
+CONFIG_VERSION = 4
+# Dentro de una rareza, parte de las tiradas que son cosmético (el resto, premio normal).
+# Con los pesos por defecto: común ≈ 1 de cada 5 tiradas, raro 1/20, épico 1/80,
+# legendario 1/400.
+DEFAULT_COSMETIC_SHARE = 0.27
+
+# Cosméticos del perfil. Cada ranura tiene uno de serie (que todos tienen y no sale en
+# el gacha). Fondos, marcos, efectos y arquitecturas se dibujan en código; colores y
+# títulos los puede crear también el admin.
+SLOTS = (
+    ("arch", "Arquitectura"),
+    ("color", "Color"),
+    ("bg", "Fondo"),
+    ("frame", "Marco"),
+    ("title", "Título"),
+    ("fx", "Efecto"),
+)
+SLOT_NAMES = dict(SLOTS)
+CUSTOM_SLOTS = ("color", "title")
+DUPLICATE_COINS = (2, 5, 15, 40, 80, 150)  # monedas por repetido según el nivel de rareza
+MAX_COSMETICS = 80
+_DEFAULT_COSMETICS: tuple[tuple[str, str, str, str, str | None, bool], ...] = (
+    # (id, ranura, nombre, rareza, valor, de serie)
+    ("arch-cred", "arch", "Credencial", "c", None, True),
+    ("arch-vit", "arch", "Vitrina", "r", None, False),
+    ("arch-carta", "arch", "Carta", "e", None, False),
+    ("col-grafito", "color", "Grafito", "c", "#aab1bd", True),
+    ("col-cielo", "color", "Cielo", "c", "#5fb4ff", False),
+    ("col-menta", "color", "Menta", "c", "#3fe0a8", False),
+    ("col-coral", "color", "Coral", "r", "#ff7a6b", False),
+    ("col-lila", "color", "Lila", "r", "#b98cff", False),
+    ("col-oro", "color", "Oro", "e", "#f5c451", False),
+    ("col-arcoiris", "color", "Arcoíris", "l", "rainbow", False),
+    ("bg-liso", "bg", "Liso", "c", None, True),
+    ("bg-degradado", "bg", "Degradado", "c", None, False),
+    ("bg-estrellas", "bg", "Estrellas", "r", None, False),
+    ("bg-reticula", "bg", "Retícula neón", "r", None, False),
+    ("bg-aurora", "bg", "Aurora", "e", None, False),
+    ("bg-nebulosa", "bg", "Nebulosa", "l", None, False),
+    ("fr-aro", "frame", "Aro", "c", None, True),
+    ("fr-doble", "frame", "Doble aro", "c", None, False),
+    ("fr-orbita", "frame", "Órbita", "r", None, False),
+    ("fr-laurel", "frame", "Laurel", "e", None, False),
+    ("fr-llamas", "frame", "Llamas", "e", None, False),
+    ("fr-corona", "frame", "Corona", "l", None, False),
+    ("ti-novato", "title", "Novato", "c", None, True),
+    ("ti-charlatan", "title", "Charlatán", "c", None, False),
+    ("ti-noct", "title", "Noctámbulo", "r", None, False),
+    ("ti-ballena", "title", "Ballena", "e", None, False),
+    ("ti-leyenda", "title", "Leyenda del VC", "l", None, False),
+    ("fx-none", "fx", "Ninguno", "c", None, True),
+    ("fx-brillo", "fx", "Brillo", "r", None, False),
+    ("fx-chispas", "fx", "Chispas", "e", None, False),
+    ("fx-holo", "fx", "Holográfico", "l", None, False),
+)
+DEFAULT_LOOK = {slot: cid for cid, slot, _n, _r, _v, default in _DEFAULT_COSMETICS if default}
+
+
+def _default_cosmetics() -> list[dict[str, Any]]:
+    return [
+        {"id": cid, "slot": slot, "name": name, "rarity": rarity_id, "value": value, "default": default, "gacha": not default, "custom": False}
+        for cid, slot, name, rarity_id, value, default in _DEFAULT_COSMETICS
+    ]
 REWARD_KINDS = ("coins", "spins", "gacha", "don", "item")
 OPEN_STATES = ("open", "review", "frozen")
 
@@ -59,10 +122,11 @@ def _default_config() -> dict[str, Any]:
         "hours": 400,  # horas en VC que cuesta de media el destacado (sin pity)
         "hard_pity": 500,  # tiradas hasta que el destacado es seguro
         "daily_pity": 1.0,  # pity que suma apostar un día
-        "spin_price": 10,
+        "spin_price": 3,
         "coins_per_hour": 10,
         "reports_to_freeze": 2,
         "next_id": 100,
+        "version": CONFIG_VERSION,
         "rarities": [
             {"id": "c", "name": "Común", "color": "#c3c8d0", "stars": 2, "weight": 74},
             {"id": "r", "name": "Raro", "color": "#4ea1ff", "stars": 3, "weight": 20},
@@ -74,23 +138,49 @@ def _default_config() -> dict[str, Any]:
             {"id": 2, "rarity": "c", "icon": "🪙", "name": "3 monedas", "coins": 3},
             {"id": 3, "rarity": "c", "icon": "🪙", "name": "4 monedas", "coins": 4},
             {"id": 4, "rarity": "r", "icon": "💰", "name": "12 monedas", "coins": 12},
-            {"id": 5, "rarity": "r", "icon": "🌙", "name": "Reacción exclusiva", "coins": 0},
-            {"id": 6, "rarity": "e", "icon": "🏷️", "name": "Título «Afortunado» · 7 d", "coins": 0},
-            {"id": 7, "rarity": "e", "icon": "🎨", "name": "Color temporal · 3 d", "coins": 0},
-            {"id": 8, "rarity": "l", "icon": "💎", "name": "Color de nombre · 30 d", "coins": 0},
+            {"id": 6, "rarity": "e", "icon": "💰", "name": "40 monedas", "coins": 40},
             {"id": 9, "rarity": "l", "icon": "💰", "name": "150 monedas", "coins": 150},
         ],
-        "roulette": [
-            {"id": 11, "kind": "coins", "mult": 0.5, "weight": 50, "rarity": "c"},
-            {"id": 12, "kind": "coins", "mult": 1, "weight": 22, "rarity": "c"},
-            {"id": 13, "kind": "coins", "mult": 2, "weight": 12, "rarity": "r"},
-            {"id": 14, "kind": "coins", "mult": 3, "weight": 3, "rarity": "e"},
-            {"id": 15, "kind": "coins", "mult": 5, "weight": 1, "rarity": "l"},
-            {"id": 16, "kind": "don", "weight": 6, "rarity": "e"},
-            {"id": 17, "kind": "spins", "n": 1, "weight": 5, "rarity": "r"},
-            {"id": 18, "kind": "gacha", "n": 12, "weight": 1, "rarity": DEST_ID},
-        ],
+        "roulette": _default_roulette(),
+        "cosmetics": _default_cosmetics(),
+        "cosmetic_share": DEFAULT_COSMETIC_SHARE,
     }
+
+
+def _default_roulette() -> list[dict[str, Any]]:
+    """Ruleta a 3p: de media devuelve ~2,6p por tirada (un 86 %) y nunca da 0."""
+    return [
+        {"id": 11, "kind": "coins", "mult": 0.34, "weight": 40, "rarity": "c"},  # 1p
+        {"id": 12, "kind": "coins", "mult": 0.67, "weight": 25, "rarity": "c"},  # 2p
+        {"id": 13, "kind": "coins", "mult": 1, "weight": 15, "rarity": "c"},  # 3p
+        {"id": 14, "kind": "coins", "mult": 2, "weight": 8, "rarity": "r"},  # 6p
+        {"id": 15, "kind": "coins", "mult": 4, "weight": 2.5, "rarity": "e"},  # 12p
+        {"id": 16, "kind": "coins", "mult": 10, "weight": 0.5, "rarity": "l"},  # 30p
+        {"id": 17, "kind": "don", "weight": 4, "rarity": "e"},
+        {"id": 18, "kind": "spins", "n": 1, "weight": 4.5, "rarity": "r"},
+        {"id": 19, "kind": "gacha", "n": 1, "weight": 0.5, "rarity": DEST_ID},
+    ]
+
+
+# Ruleta por defecto de la versión 1 (tirada a 10p): si un servidor la sigue teniendo
+# sin tocar, se cambia por la nueva al cargar.
+_V1_ROULETTE_IDS = [11, 12, 13, 14, 15, 16, 17, 18]
+
+
+def _migrate_config(cfg: dict[str, Any]) -> bool:
+    """Pone al día configs guardadas con versiones anteriores. Devuelve si cambió algo."""
+    version = int(cfg.get("version", 1))
+    if version >= CONFIG_VERSION:
+        return False
+    if version < 2 and cfg.get("spin_price") == 10 and [r.get("id") for r in cfg.get("roulette", [])] == _V1_ROULETTE_IDS:
+        cfg["spin_price"] = 3
+        cfg["roulette"] = _default_roulette()
+    if version < 3 and "cosmetics" not in cfg:
+        cfg["cosmetics"] = _default_cosmetics()
+    if version < 4:
+        cfg.setdefault("cosmetic_share", DEFAULT_COSMETIC_SHARE)
+    cfg["version"] = CONFIG_VERSION
+    return True
 
 
 def _new_user() -> dict[str, Any]:
@@ -105,6 +195,8 @@ def _new_user() -> dict[str, Any]:
         "pity_day": None,
         "inventory": [],
         "won_banner": 0,
+        "cosmetics": [],  # ids conseguidos (los de serie no hace falta guardarlos)
+        "equipped": {},  # ranura -> id
     }
 
 
@@ -199,10 +291,78 @@ def expected_hours(cfg: dict[str, Any]) -> float:
     return expected_pulls(cfg) * hours_per_pull(cfg)
 
 
+def gacha_pool(cfg: dict[str, Any], rarity_id: str) -> list[dict[str, Any]]:
+    """Premios de una rareza: los del gacha y los cosméticos que el admin ha metido."""
+    prizes = [{"type": "prize", **g} for g in cfg["gacha"] if g["rarity"] == rarity_id]
+    looks = [{"type": "cosmetic", **c} for c in cfg.get("cosmetics", []) if c.get("gacha") and not c.get("default") and c["rarity"] == rarity_id]
+    return prizes + looks
+
+
 def gacha_rarities(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     """Rarezas que pueden salir en el gacha: peso > 0 y al menos un premio."""
-    used = {item["rarity"] for item in cfg["gacha"]}
-    return [r for r in cfg["rarities"] if float(r.get("weight", 0)) > 0 and r["id"] in used]
+    return [r for r in cfg["rarities"] if float(r.get("weight", 0)) > 0 and gacha_pool(cfg, r["id"])]
+
+
+def cosmetic_share(cfg: dict[str, Any], rarity_id: str) -> float:
+    """Parte de las tiradas de una rareza que son cosmético. Si la rareza solo tiene
+    cosméticos (o solo premios), es 1 (o 0)."""
+    pool = gacha_pool(cfg, rarity_id)
+    looks = sum(1 for p in pool if p["type"] == "cosmetic")
+    if looks == 0:
+        return 0.0
+    if looks == len(pool):
+        return 1.0
+    return max(0.0, min(1.0, float(cfg.get("cosmetic_share", DEFAULT_COSMETIC_SHARE))))
+
+
+def item_chance(cfg: dict[str, Any], rarity_id: str, kind: str) -> float:
+    """Probabilidad por tirada de sacar algo de esa rareza: `kind` «cosmetic» o «prize»
+    (la suma de todos los de ese tipo, no de uno en concreto)."""
+    share = cosmetic_share(cfg, rarity_id)
+    chance = gacha_rarity_chance(cfg, rarity_id)
+    return chance * (share if kind == "cosmetic" else 1 - share)
+
+
+def one_in(chance: float) -> str:
+    """«1 de cada 5 tiradas»."""
+    if chance <= 0:
+        return "nunca"
+    n = 1 / chance
+    return f"1 de cada {round(n):,}".replace(",", ".") + (" tirada" if round(n) == 1 else " tiradas")
+
+
+def cosmetic(cfg: dict[str, Any], cosmetic_id: str) -> dict[str, Any] | None:
+    return next((c for c in cfg.get("cosmetics", []) if c["id"] == cosmetic_id), None)
+
+
+def cosmetic_title(item: dict[str, Any]) -> str:
+    """«Marco Laurel», «Color Oro»… El título es el propio texto."""
+    if item["slot"] == "title":
+        return f"Título «{item['name']}»"
+    return f"{SLOT_NAMES[item['slot']]} {item['name']}"
+
+
+def owned_cosmetics(cfg: dict[str, Any], user: dict[str, Any]) -> list[dict[str, Any]]:
+    mine = set(user.get("cosmetics", []))
+    return [c for c in cfg.get("cosmetics", []) if c.get("default") or c["id"] in mine]
+
+
+def resolve_look(cfg: dict[str, Any], user: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Lo que lleva equipado en cada ranura. Si falta o ya no existe, el de serie."""
+    owned = {c["id"]: c for c in owned_cosmetics(cfg, user)}
+    look: dict[str, dict[str, Any]] = {}
+    for slot, _label in SLOTS:
+        chosen = owned.get(user.get("equipped", {}).get(slot, ""))
+        if chosen is None or chosen["slot"] != slot:
+            chosen = owned.get(DEFAULT_LOOK[slot]) or next((c for c in owned.values() if c["slot"] == slot), None)
+        if chosen is None:
+            chosen = {"id": DEFAULT_LOOK[slot], "slot": slot, "name": SLOT_NAMES[slot], "rarity": "c", "value": None}
+        look[slot] = chosen
+    return look
+
+
+def duplicate_coins(cfg: dict[str, Any], rarity_id: str) -> int:
+    return DUPLICATE_COINS[min(rarity_level(cfg, rarity_id), len(DUPLICATE_COINS) - 1)]
 
 
 def gacha_rarity_chance(cfg: dict[str, Any], rarity_id: str) -> float:
@@ -243,11 +403,11 @@ def roulette_label(cfg: dict[str, Any], reward: dict[str, Any]) -> str:
     return "?"
 
 
-def roulette_caption(reward: dict[str, Any]) -> str:
+def roulette_caption(reward: dict[str, Any], value: int | None = None) -> str:
     """Texto pequeño de la casilla de la cinta."""
     kind = reward["kind"]
     if kind == "coins":
-        return "monedas"
+        return "moneda" if value == 1 else "monedas"
     if kind == "spins":
         return "tirada" if reward["n"] == 1 else "tiradas"
     if kind == "gacha":
@@ -260,12 +420,14 @@ def roulette_caption(reward: dict[str, Any]) -> str:
 def roulette_name(cfg: dict[str, Any], reward: dict[str, Any]) -> str:
     kind = reward["kind"]
     if kind == "coins":
-        return f"{roulette_value(cfg, reward)} monedas"
+        value = roulette_value(cfg, reward)
+        return f"{value} {'moneda' if value == 1 else 'monedas'}"
     if kind == "spins":
         n = reward["n"]
         return f"+{n} {'tirada' if n == 1 else 'tiradas'} de ruleta"
     if kind == "gacha":
-        return f"{reward['n']} tiradas de gacha"
+        n = reward["n"]
+        return f"{n} {'tirada' if n == 1 else 'tiradas'} de gacha"
     if kind == "don":
         return "Doble o nada"
     return str(reward.get("name", "Premio"))
@@ -344,6 +506,8 @@ class GachaponStore:
         guild = self._state["guilds"].setdefault(str(guild_id), {})
         if "config" not in guild:
             guild["config"] = _default_config()
+        elif _migrate_config(guild["config"]):
+            self._save()
         guild.setdefault("users", {})
         guild.setdefault("bets", {})
         guild.setdefault("next_bet", 1)
@@ -433,8 +597,10 @@ class GachaponStore:
                 return "Esa rareza ya no existe."
             if len(cfg["rarities"]) <= 1:
                 return "Tiene que quedar al menos una rareza."
-            used = any(g["rarity"] == rarity_id for g in cfg["gacha"]) or any(
-                r["rarity"] == rarity_id for r in cfg["roulette"]
+            used = (
+                any(g["rarity"] == rarity_id for g in cfg["gacha"])
+                or any(r["rarity"] == rarity_id for r in cfg["roulette"])
+                or any(c["rarity"] == rarity_id for c in cfg.get("cosmetics", []))
             )
             if used:
                 return f"«{target['name']}» tiene recompensas. Pásalas a otra rareza antes de borrarla."
@@ -520,6 +686,21 @@ class GachaponStore:
             user["coins"] = max(0, user["coins"] + int(amount))
             self._save()
             return user["coins"]
+
+    def adjust_coins(self, guild_id: int, user_id: int, op: str, amount: int) -> tuple[int, int]:
+        """Ajuste manual de un admin: `op` es «+», «-» o «=». Nunca baja de 0.
+        Devuelve (antes, después)."""
+        with self._lock:
+            user = self._user(guild_id, user_id)
+            before = user["coins"]
+            if op == "=":
+                user["coins"] = max(0, amount)
+            elif op == "-":
+                user["coins"] = max(0, before - amount)
+            else:
+                user["coins"] = before + amount
+            self._save()
+            return before, user["coins"]
 
     def transfer(self, guild_id: int, sender: int, receiver: int, amount: int) -> str | None:
         with self._lock:
@@ -658,11 +839,25 @@ class GachaponStore:
                     if pick < 0:
                         chosen = row
                         break
-                item = rng.choice([g for g in cfg["gacha"] if g["rarity"] == chosen["id"]])
-                result = {"rarity": chosen["id"], "icon": item.get("icon", "◆"), "name": item["name"], "coins": int(item.get("coins", 0))}
+                pool = gacha_pool(cfg, chosen["id"])
+                kind = "cosmetic" if rng.random() < cosmetic_share(cfg, chosen["id"]) else "prize"
+                item = rng.choice([p for p in pool if p["type"] == kind])
                 user["pity"] = pity
+                if item["type"] == "cosmetic":
+                    # Cosmético: si es nuevo se guarda; si ya lo tenía, se convierte en monedas.
+                    is_new = item["id"] not in user["cosmetics"]
+                    coins = 0 if is_new else duplicate_coins(cfg, chosen["id"])
+                    if is_new:
+                        user["cosmetics"].append(item["id"])
+                    result = {
+                        "rarity": chosen["id"], "icon": "🎨", "name": cosmetic_title(item), "coins": coins,
+                        "cosmetic": item["id"], "slot": item["slot"], "new": is_new,
+                    }
+                else:
+                    result = {"rarity": chosen["id"], "icon": item.get("icon", "◆"), "name": item["name"], "coins": int(item.get("coins", 0))}
                 user["coins"] += result["coins"]
-            if rarity_level(cfg, result["rarity"]) >= 2 or result["rarity"] == DEST_ID:
+            keep = rarity_level(cfg, result["rarity"]) >= 2 or result["rarity"] == DEST_ID
+            if keep and not (result.get("cosmetic") and not result.get("new")):
                 self._add_inventory(user, result["name"], result["rarity"])
             self._save()
             return {**result, "pity": user["pity"], "config": copy.deepcopy(cfg)}
@@ -670,6 +865,84 @@ class GachaponStore:
     def winners(self, guild_id: int) -> list[dict[str, Any]]:
         with self._lock:
             return copy.deepcopy(self._guild(guild_id)["winners"])
+
+    # -- cosméticos ----------------------------------------------------------
+
+    def equip(self, guild_id: int, user_id: int, slot: str, cosmetic_id: str) -> str | None:
+        with self._lock:
+            cfg = self._guild(guild_id)["config"]
+            user = self._user(guild_id, user_id)
+            item = cosmetic(cfg, cosmetic_id)
+            if item is None or item["slot"] != slot:
+                return "Ese cosmético ya no existe."
+            if not item.get("default") and cosmetic_id not in user["cosmetics"]:
+                return "Todavía no lo tienes. Sale en el gacha."
+            user["equipped"][slot] = cosmetic_id
+            self._save()
+            return None
+
+    def update_cosmetic(self, guild_id: int, cosmetic_id: str, **fields: Any) -> str | None:
+        """El admin cambia la rareza o si entra en el gacha. Los de serie no salen nunca."""
+        with self._lock:
+            cfg = self._guild(guild_id)["config"]
+            item = cosmetic(cfg, cosmetic_id)
+            if item is None:
+                return "Ese cosmético ya no existe."
+            if fields.get("gacha") and item.get("default"):
+                return "Los cosméticos de serie los tiene todo el mundo: no pueden salir en el gacha."
+            if "rarity" in fields and not any(r["id"] == fields["rarity"] for r in cfg["rarities"]):
+                return "Esa rareza no existe."
+            item.update(fields)
+            self._save()
+            return None
+
+    def add_cosmetic(self, guild_id: int, slot: str, name: str, rarity_id: str, value: str | None) -> str | None:
+        """Colores y títulos nuevos creados por el admin. Entran directamente en el gacha."""
+        with self._lock:
+            cfg = self._guild(guild_id)["config"]
+            if slot not in CUSTOM_SLOTS:
+                return "Solo se pueden crear colores y títulos."
+            if len(cfg["cosmetics"]) >= MAX_COSMETICS:
+                return f"Como mucho puede haber {MAX_COSMETICS} cosméticos."
+            if not any(r["id"] == rarity_id for r in cfg["rarities"]):
+                return "Esa rareza no existe."
+            if any(c["slot"] == slot and c["name"].lower() == name.lower() for c in cfg["cosmetics"]):
+                return f"Ya hay un {SLOT_NAMES[slot].lower()} que se llama así."
+            prefix = "col" if slot == "color" else "ti"
+            cfg["cosmetics"].append({
+                "id": f"{prefix}-x{self._next_id(cfg)}", "slot": slot, "name": name, "rarity": rarity_id,
+                "value": value, "default": False, "gacha": True, "custom": True,
+            })
+            self._save()
+            return None
+
+    def delete_cosmetic(self, guild_id: int, cosmetic_id: str) -> str | None:
+        """Solo los creados por el admin. Quien lo llevaba vuelve al de serie."""
+        with self._lock:
+            guild = self._guild(guild_id)
+            cfg = guild["config"]
+            item = cosmetic(cfg, cosmetic_id)
+            if item is None:
+                return "Ese cosmético ya no existe."
+            if not item.get("custom"):
+                return "Los cosméticos del bot no se borran: sácalo del gacha si no quieres que salga."
+            cfg["cosmetics"].remove(item)
+            for user in guild["users"].values():
+                if cosmetic_id in user.get("cosmetics", []):
+                    user["cosmetics"].remove(cosmetic_id)
+                if user.get("equipped", {}).get(item["slot"]) == cosmetic_id:
+                    del user["equipped"][item["slot"]]
+            self._save()
+            return None
+
+    def coin_rank(self, guild_id: int, user_id: int) -> int | None:
+        with self._lock:
+            users = self._guild(guild_id)["users"]
+            ranked = sorted(users.items(), key=lambda kv: -int(kv[1].get("coins", 0)))
+            for index, (uid, data) in enumerate(ranked, start=1):
+                if int(uid) == user_id:
+                    return index if data.get("coins", 0) > 0 else None
+            return None
 
     # -- banners publicados --------------------------------------------------
 

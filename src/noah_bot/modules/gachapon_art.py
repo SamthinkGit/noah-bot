@@ -31,6 +31,7 @@ from noah_bot.modules.gachapon import (
     roulette_caption,
     roulette_label,
     roulette_name,
+    roulette_value,
 )
 
 FONTS_DIR = Path(__file__).resolve().parent.parent / "assets" / "fonts"
@@ -565,7 +566,8 @@ def _tile_for(cfg: dict[str, Any], reward: dict[str, Any], alpha: float = 1.0, l
     rgb = hex_to_rgb(rarity(cfg, reward["rarity"])["color"])
     star = reward["kind"] in ("gacha", "item")
     label = f"+{reward['n']}" if reward["kind"] == "gacha" else ("" if reward["kind"] == "item" else roulette_label(cfg, reward))
-    return _tile(label, roulette_caption(reward), rgb, is_rare(cfg, reward["rarity"]), star, round(alpha, 1), lit)
+    caption = roulette_caption(reward, roulette_value(cfg, reward) if reward["kind"] == "coins" else None)
+    return _tile(label, caption, rgb, is_rare(cfg, reward["rarity"]), star, round(alpha, 1), lit)
 
 
 @lru_cache(maxsize=1)
