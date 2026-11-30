@@ -24,7 +24,6 @@ from noah_bot.modules import rich_text as rt
 
 from noah_bot.modules.gachapon import (
     DEST_ID,
-    base_chance,
     hex_to_rgb,
     is_rare,
     levels,
@@ -1014,9 +1013,12 @@ def render_banner(cfg: dict[str, Any], winners: list[tuple[str, bytes | None]], 
     while rt.text_width(name, _font(size)) > BANNER_W * 0.66 and size > 34:
         size -= 2
     rt.draw_text(draw, (52, 86), rt.fit_text(name, _font(size), BANNER_W * 0.7), _font(size), (255, 255, 255))
-    chance = base_chance(cfg) * 100
-    chance_text = f"{chance:.2f}".rstrip("0").rstrip(".").replace(".", ",")
-    draw.text((56, 106 + size), f"{chance_text} % por tirada · seguro a las {cfg['hard_pity']}", font=_font(22, bold=False), fill=(200, 202, 210))
+    # Descripción que escribe el admin (hasta 4 líneas, sin pisar la estrella). Vacía: nada.
+    desc = str(cfg.get("banner_desc") or "").strip()
+    if desc:
+        desc_font = _font(22, bold=False)
+        for index, line in enumerate(_wrap(draw, desc, desc_font, BANNER_W * 0.54, 4)):
+            rt.draw_text(draw, (56, 106 + size + 20 + index * 30), line, desc_font, (200, 202, 210))
 
     _spaced(draw, 56, BANNER_H - 146, "GANADORES DEL BANNER", _font(15), 2, (150, 152, 160))
     if not winners:

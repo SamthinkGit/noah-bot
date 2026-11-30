@@ -193,7 +193,7 @@ async def _banner_png(bot: discord.Client, guild: discord.Guild) -> bytes:
     winners = store.winners(guild.id)[:5]
     image_file = store.image_path(guild.id)
     signature = (
-        cfg["banner_name"], cfg["banner_color"], cfg["image_mode"], cfg["has_image"], cfg["hours"],
+        cfg["banner_name"], cfg["banner_color"], cfg.get("banner_desc", ""), cfg["image_mode"], cfg["has_image"], cfg["hours"],
         cfg["hard_pity"], cfg["coins_per_hour"], tuple(w["user_id"] for w in winners),
         image_file.stat().st_mtime if cfg["has_image"] and image_file.exists() else 0,
     )
@@ -564,6 +564,23 @@ async def _confirm_buy(interaction: discord.Interaction, banner: discord.Message
     await interaction.response.send_message(view=view, ephemeral=True)
 
 
+async def _buy_now(interaction: discord.Interaction, banner: discord.Message, session: Session, kind: str, amount: int) -> None:
+    """Compra desde el formulario: escribir el número y enviarlo ya es confirmar.
+    No hay mensaje aparte: el banner enseña al momento las monedas y tiradas nuevas."""
+    guild = interaction.guild
+    assert guild is not None
+    store = _store(interaction.client)
+    error = store.buy(guild.id, interaction.user.id, kind, amount)
+    if error:
+        await _ephemeral(interaction, f"❌ {error}")
+        return
+    await interaction.response.defer()
+    if session.player_id == interaction.user.id and session.mode != "idle":
+        session.touched = time.monotonic()
+        with suppress(discord.HTTPException):
+            await banner.edit(view=build_banner_view(guild, store, session), allowed_mentions=NO_MENTIONS)
+
+
 def _roulette_result_text(cfg: dict[str, Any], reward: dict[str, Any], pity_added: float) -> str:
     kind = reward["kind"]
     tag = _rarity_tag(cfg, reward["rarity"])
@@ -804,7 +821,7 @@ class BuyModal(discord.ui.Modal, title="Comprar tiradas"):
         self.amount_input = discord.ui.TextInput(max_length=3, default="1")
         self.add_item(discord.ui.Label(
             text=f"¿Cuántas tiradas de {'cinta' if kind == 'r' else 'gacha'}?",
-            description=f"{price} Antes de pagar te pido confirmación.",
+            description=f"{price} Se cobra al enviar.",
             component=self.amount_input,
         ))
 
@@ -813,7 +830,7 @@ class BuyModal(discord.ui.Modal, title="Comprar tiradas"):
         if amount is None or not 1 <= amount <= gp.MAX_BUY:
             await _ephemeral(interaction, f"Escribe un número de 1 a {gp.MAX_BUY}.")
             return
-        await _confirm_buy(interaction, self.banner, self.session, self.kind, amount)
+        await _buy_now(interaction, self.banner, self.session, self.kind, amount)
 
 
 GAME_ICONS = {"casino": "🎰", "reel": "🎞️", "gacha": "✦"}
@@ -1718,6 +1735,7 @@ class AdminPanel(discord.ui.LayoutView):
         image = ("De fondo en el banner" if cfg["image_mode"] == "fondo" else "Encima del banner") if cfg["has_image"] else "Sin imagen"
         self._rows(box, [
             (f"✦ {_clip(cfg['banner_name'], 60)}", f"Destacado · {gp.one_in(gp.base_chance(cfg))} · color {cfg['banner_color']}", _action("Editar", self._edit_banner)),
+            ("📝 Descripción", _clip(cfg.get("banner_desc") or "", 100) or "Sin descripción", _action("Editar", self._edit_desc)),
             ("🛡️ Pity", f"Seguro a las {cfg['hard_pity']} tiradas · apostar un día suma +{gp_fmt(cfg['daily_pity'])}", _action("Editar", self._edit_banner)),
             ("🖼️ Imagen", image, _action("Cambiar" if cfg["has_image"] else "Subir", self._upload_image)),
             ("🏷️ Rol al ganarlo", f"<@&{role_id}>" if role_id else "Ninguno", _action("Quitar", self._clear_role, disabled=not role_id)),
@@ -1944,6 +1962,16 @@ class AdminPanel(discord.ui.LayoutView):
             return None
 
         await interaction.response.send_modal(FormModal("Banner", fields, _save, self))
+
+    async def _edit_desc(self, interaction: discord.Interaction) -> None:
+        cfg = self.store.config(self.guild.id)
+        fields = {"desc": ("Texto bajo el nombre (vacío = nada)", cfg.get("banner_desc", ""), 120)}
+
+        async def _save(modal: "FormModal", modal_interaction: discord.Interaction) -> str | None:
+            self.store.update_config(self.guild.id, banner_desc=modal.value("desc"))
+            return None
+
+        await interaction.response.send_modal(FormModal("Descripción del banner", fields, _save, self))
 
     async def _upload_image(self, interaction: discord.Interaction) -> None:
         await interaction.response.send_modal(ImageModal(self))

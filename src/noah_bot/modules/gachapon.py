@@ -133,6 +133,7 @@ def _default_config() -> dict[str, Any]:
     return {
         "banner_name": "Rol Aurora",
         "banner_color": "#f5c451",
+        "banner_desc": "",  # texto bajo el nombre del premio en el banner (lo escribe el admin)
         "banner_role_id": None,
         "image_mode": "fondo",  # «fondo» del PNG o imagen «aparte» encima
         "has_image": False,
