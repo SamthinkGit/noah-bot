@@ -18,6 +18,7 @@ import os
 import random
 import threading
 import time
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -46,6 +47,19 @@ CONFIG_VERSION = 4
 # Con los pesos por defecto: común ≈ 1 de cada 5 tiradas, raro 1/20, épico 1/80,
 # legendario 1/400.
 DEFAULT_COSMETIC_SHARE = 0.27
+
+# Ruleta de casino: rueda europea (37 casillas). Rojo y negro pagan ×2 y el verde (0),
+# ×36: todas las apuestas devuelven de media un 97,3 %, como en un casino.
+CASINO_WHEEL = (0, 32, 15, 19, 4, 21, 2, 25, 17, 34, 6, 27, 13, 36, 11, 30, 8, 23, 10, 5, 24, 16, 33, 1, 20, 14, 31, 9, 22, 18, 29, 7, 28, 12, 35, 3, 26)
+CASINO_RED = frozenset({1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36})
+CASINO_BETS = (5, 10, 25, 50, 100, 250)
+CASINO_GREEN_MULT = 36
+
+
+def casino_color(number: int) -> str:
+    if number == 0:
+        return "green"
+    return "red" if number in CASINO_RED else "black"
 
 # Cosméticos del perfil. Cada ranura tiene uno de serie (que todos tienen y no sale en
 # el gacha). Fondos, marcos, efectos y arquitecturas se dibujan en código; colores y
@@ -342,6 +356,24 @@ def cosmetic_title(item: dict[str, Any]) -> str:
     return f"{SLOT_NAMES[item['slot']]} {item['name']}"
 
 
+def _plain(text: str) -> str:
+    text = unicodedata.normalize("NFKD", text.lower())
+    return " ".join("".join(c for c in text if not unicodedata.combining(c) and (c.isalnum() or c.isspace())).split())
+
+
+def find_cosmetics(cfg: dict[str, Any], query: str) -> list[dict[str, Any]]:
+    """Busca por nombre («laurel», «Marco Laurel», «titulo noctambulo») sin importar
+    tildes ni mayúsculas. Si hay uno exacto, solo ese."""
+    wanted = _plain(query)
+    if not wanted:
+        return []
+    items = cfg.get("cosmetics", [])
+    exact = [c for c in items if wanted in (_plain(c["name"]), _plain(cosmetic_title(c)), c["id"])]
+    if exact:
+        return exact
+    return [c for c in items if wanted in _plain(cosmetic_title(c))]
+
+
 def owned_cosmetics(cfg: dict[str, Any], user: dict[str, Any]) -> list[dict[str, Any]]:
     mine = set(user.get("cosmetics", []))
     return [c for c in cfg.get("cosmetics", []) if c.get("default") or c["id"] in mine]
@@ -424,7 +456,7 @@ def roulette_name(cfg: dict[str, Any], reward: dict[str, Any]) -> str:
         return f"{value} {'moneda' if value == 1 else 'monedas'}"
     if kind == "spins":
         n = reward["n"]
-        return f"+{n} {'tirada' if n == 1 else 'tiradas'} de ruleta"
+        return f"+{n} {'tirada' if n == 1 else 'tiradas'} de cinta"
     if kind == "gacha":
         n = reward["n"]
         return f"{n} {'tirada' if n == 1 else 'tiradas'} de gacha"
@@ -814,6 +846,28 @@ class GachaponStore:
             self._save()
             return won, amount
 
+    # -- ruleta de casino ----------------------------------------------------
+
+    def play_casino(self, guild_id: int, user_id: int, color: str, amount: int, rng: random.Random | None = None) -> dict[str, Any]:
+        """Apuesta `amount` a «red», «black» o «green». Cobra, gira y paga al momento."""
+        rng = rng or random.Random()
+        with self._lock:
+            if color not in ("red", "black", "green"):
+                return {"error": "Esa apuesta no existe."}
+            if amount <= 0:
+                return {"error": "La apuesta tiene que ser mayor que 0."}
+            user = self._user(guild_id, user_id)
+            if user["coins"] < amount:
+                return {"error": f"No tienes {amount}p. Tienes {user['coins']}p."}
+            user["coins"] -= amount
+            number = rng.choice(CASINO_WHEEL)
+            landed = casino_color(number)
+            won = landed == color
+            payout = amount * (CASINO_GREEN_MULT if color == "green" else 2) if won else 0
+            user["coins"] += payout
+            self._save()
+            return {"number": number, "color": landed, "won": won, "payout": payout, "amount": amount, "bet": color}
+
     # -- gacha ---------------------------------------------------------------
 
     def roll_gacha(self, guild_id: int, user_id: int, rng: random.Random | None = None) -> dict[str, Any]:
@@ -878,6 +932,30 @@ class GachaponStore:
             if not item.get("default") and cosmetic_id not in user["cosmetics"]:
                 return "Todavía no lo tienes. Sale en el gacha."
             user["equipped"][slot] = cosmetic_id
+            self._save()
+            return None
+
+    def grant_cosmetic(self, guild_id: int, user_id: int, cosmetic_id: str, give: bool) -> str | None:
+        """Un admin da (`give`) o quita un cosmético. Si se lo quita y lo llevaba, vuelve al de serie."""
+        with self._lock:
+            cfg = self._guild(guild_id)["config"]
+            item = cosmetic(cfg, cosmetic_id)
+            if item is None:
+                return "Ese cosmético no existe."
+            if item.get("default"):
+                return "Los de serie los tiene todo el mundo: no se pueden dar ni quitar."
+            user = self._user(guild_id, user_id)
+            owned = cosmetic_id in user["cosmetics"]
+            if give:
+                if owned:
+                    return "Ya lo tiene."
+                user["cosmetics"].append(cosmetic_id)
+            else:
+                if not owned:
+                    return "No lo tiene."
+                user["cosmetics"].remove(cosmetic_id)
+                if user["equipped"].get(item["slot"]) == cosmetic_id:
+                    del user["equipped"][item["slot"]]
             self._save()
             return None
 

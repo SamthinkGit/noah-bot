@@ -7,6 +7,8 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
+from noah_bot.modules import rich_text as rt
+
 FONTS_DIR = Path(__file__).resolve().parent.parent / "assets" / "fonts"
 FONT_FILES = {"regular": "Inter-Regular.otf", "semibold": "Inter-SemiBold.otf"}
 
@@ -65,11 +67,10 @@ def _font(weight: str, size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFon
 
 
 def _fit(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont, max_width: float) -> str:
-    if draw.textlength(text, font=font) <= max_width:
-        return text
-    while text and draw.textlength(text + "…", font=font) > max_width:
-        text = text[:-1]
-    return text.rstrip() + "…"
+    # Mide con fuentes de respaldo: los nombres traen símbolos (【✦】), letras de otros
+    # alfabetos y emojis que Inter no tiene.
+    _ = draw
+    return rt.fit_text(text, font, max_width)
 
 
 def _draw_spaced(
@@ -104,7 +105,7 @@ def _avatar(data: bytes | None, name: str) -> Image.Image:
     if image is None:
         image = Image.new("RGBA", (AVATAR_SIZE, AVATAR_SIZE), FALLBACK_AVATAR)
         draw = ImageDraw.Draw(image)
-        initial = (name.strip()[:1] or "?").upper()
+        initial = next((c for c in name if c.isalnum()), "?").upper()
         draw.text(
             (AVATAR_SIZE / 2, AVATAR_SIZE / 2), initial, font=_font("semibold", 84), fill=TEXT, anchor="mm"
         )
@@ -148,10 +149,10 @@ def render_card(data: CardData) -> bytes:
     x = MARGIN + AVATAR_SIZE + 44
     max_width = WIDTH - MARGIN - x
     name_font = _font("semibold", 58)
-    draw.text((x, top + 4), _fit(draw, data.name, name_font, max_width), font=name_font, fill=TEXT)
+    rt.draw_text(draw, (x, top + 4), _fit(draw, data.name, name_font, max_width), name_font, TEXT)
     handle_font = _font("regular", 25)
     handle = f"@{data.username}   ·   ID {data.user_id}"
-    draw.text((x, top + 86), _fit(draw, handle, handle_font, max_width), font=handle_font, fill=MUTED)
+    rt.draw_text(draw, (x, top + 86), _fit(draw, handle, handle_font, max_width), handle_font, MUTED)
     _draw_badges(draw, x, top + 136, WIDTH - MARGIN, data.badges)
 
     divider = top + AVATAR_SIZE + 46
@@ -168,9 +169,9 @@ def render_card(data: CardData) -> bytes:
             if index:
                 draw.line((cx - 14, divider + 26, cx - 14, HEIGHT - 30), fill=LINE, width=2)
             _draw_spaced(draw, (cx, divider + 24), stat.label.upper(), label_font, 1.8, MUTED)
-            draw.text((cx, divider + 52), _fit(draw, stat.value, value_font, inner), font=value_font, fill=TEXT)
+            rt.draw_text(draw, (cx, divider + 52), _fit(draw, stat.value, value_font, inner), value_font, TEXT)
             if stat.sub:
-                draw.text((cx, divider + 100), _fit(draw, stat.sub, sub_font, inner), font=sub_font, fill=MUTED)
+                rt.draw_text(draw, (cx, divider + 100), _fit(draw, stat.sub, sub_font, inner), sub_font, MUTED)
 
     buffer = io.BytesIO()
     image.save(buffer, format="PNG", optimize=True)

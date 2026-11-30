@@ -10,6 +10,8 @@ from functools import wraps
 from typing import Optional
 import discord
 
+from noah_bot.modules import rich_text as rt
+
 
 def _load_font(font_name: str, size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     try:
@@ -622,10 +624,11 @@ class DiscordImageRenderer:
                 title = f"{title}  {rarity}"
 
             bbox = draw.textbbox((0, 0), title, font=self.font_bold)
-            tx = x + (self.image_size[0] - (bbox[2] - bbox[0])) // 2
+            # Ancho con fuentes de respaldo: los nombres traen símbolos y letras de otros alfabetos.
+            tx = x + (self.image_size[0] - rt.text_width(title, self.font_bold)) // 2
             ty = banner_y + (self.title_height - (bbox[3] - bbox[1])) // 2
 
-            draw.text((tx, ty), title, font=self.font_bold, fill="black")
+            rt.draw_text(draw, (tx, ty), title, self.font_bold, "black")
 
         return canvas
 
@@ -780,7 +783,7 @@ def _draw_trade_owner_badge(
     font: ImageFont.FreeTypeFont,
 ) -> None:
     bbox = draw.textbbox((0, 0), text, font=font)
-    text_width = bbox[2] - bbox[0]
+    text_width = rt.text_width(text, font)
     text_height = bbox[3] - bbox[1]
     badge_width = text_width + 34
     badge_height = text_height + 20
@@ -789,12 +792,7 @@ def _draw_trade_owner_badge(
         radius=18,
         fill=(*color, 235),
     )
-    draw.text(
-        (left + 17, top + 10),
-        text,
-        font=font,
-        fill=(255, 255, 255, 255),
-    )
+    rt.draw_text(draw, (left + 17, top + 10), text, font, (255, 255, 255, 255))
 
 
 def _build_trade_section_image(

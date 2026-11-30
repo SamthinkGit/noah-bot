@@ -20,6 +20,8 @@ from typing import Any
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps
 
+from noah_bot.modules import rich_text as rt
+
 from noah_bot.modules.gachapon import (
     DEST_ID,
     base_chance,
@@ -41,7 +43,7 @@ REGULAR_FONT = FONTS_DIR / "Inter-Regular.otf"
 W, H = 480, 300  # animaciones
 BANNER_W, BANNER_H = 960, 600
 BG = (5, 6, 10)
-FRAME_MS = 60  # ~16 fps; los GIF solo admiten múltiplos de 10 ms
+FRAME_MS = 70  # ~14 fps; los GIF solo admiten múltiplos de 10 ms
 HOLD_MS = 2200  # el último fotograma se queda quieto
 
 
@@ -142,9 +144,11 @@ def _shared_palette(frames: list[Image.Image]) -> Image.Image:
     return mosaic.quantize(colors=255, method=Image.Quantize.FASTOCTREE)
 
 
-def _gif(frames: list[Image.Image], durations: list[int]) -> bytes:
+def _gif(frames: list[Image.Image], durations: list[int], dither: bool = True) -> bytes:
+    """Sin tramado el GIF pesa de 2 a 4 veces menos (y sube antes a Discord), pero los
+    brillos se ven a escalones: solo se usa donde hay degradados que lo necesitan."""
     palette = _shared_palette(frames)
-    paletted = [f.quantize(palette=palette, dither=GIF_DITHER) for f in frames]
+    paletted = [f.quantize(palette=palette, dither=GIF_DITHER if dither else Image.Dither.NONE) for f in frames]
     buffer = io.BytesIO()
     # Sin `loop`: el GIF se reproduce una vez y se queda en el último fotograma.
     paletted[0].save(buffer, format="GIF", save_all=True, append_images=paletted[1:], duration=durations, disposal=1)
@@ -188,8 +192,8 @@ def _starfield(seed: int, w: int, h: int, count: int) -> Image.Image:
 
 
 def _text_center(draw: ImageDraw.ImageDraw, cx: float, y: float, text: str, font, fill) -> None:
-    width = draw.textlength(text, font=font)
-    draw.text((cx - width / 2, y), text, font=font, fill=fill)
+    # Con fuentes de respaldo: los nombres de premios y personas traen símbolos y emojis.
+    rt.draw_text(draw, (cx - rt.text_width(text, font) / 2, y), text, font, fill)
 
 
 def _spaced(draw: ImageDraw.ImageDraw, x: float, y: float, text: str, font, spacing: float, fill) -> float:
@@ -200,19 +204,21 @@ def _spaced(draw: ImageDraw.ImageDraw, x: float, y: float, text: str, font, spac
 
 
 def _wrap(draw: ImageDraw.ImageDraw, text: str, font, width: float, max_lines: int = 2) -> list[str]:
-    words, lines, line = text.split(), [], ""
+    _ = draw
+    words, lines, line = rt.clean(text, font).split(), [], ""
     for word in words:
         probe = f"{line} {word}".strip()
-        if draw.textlength(probe, font=font) <= width or not line:
+        if rt.text_width(probe, font) <= width or not line:
             line = probe
         else:
             lines.append(line)
             line = word
     if line:
         lines.append(line)
+    lines = [rt.fit_text(item, font, width) for item in lines]
     if len(lines) > max_lines:
         lines = lines[:max_lines]
-        while draw.textlength(lines[-1] + "…", font=font) > width and len(lines[-1]) > 1:
+        while rt.text_width(lines[-1] + "…", font) > width and len(lines[-1]) > 1:
             lines[-1] = lines[-1][:-1]
         lines[-1] += "…"
     return lines
@@ -705,13 +711,182 @@ def render_roulette(cfg: dict[str, Any], reward: dict[str, Any], seed: int | Non
         _pill(frame, rgb, big, small, max(0.0, (t - 300) / 360))
         _push(frames, durations, frame)
     durations[-1] += HOLD_MS
-    return Animation(_gif(frames, durations), _png(frames[-1]), spin_ms + 12 * FRAME_MS)
+    return Animation(_gif(frames, durations, dither=False), _png(frames[-1]), spin_ms + 12 * FRAME_MS)
 
 
 def render_roulette_still(cfg: dict[str, Any]) -> bytes:
     rewards = sorted(cfg["roulette"], key=lambda r: rarity_level(cfg, r["rarity"]))
     keys = [rewards[(i * 3 + 1) % len(rewards)] for i in range(9)]
     return _png(_reel_frame(cfg, keys, 4 * STEP + TW / 2 - W / 2))
+
+
+# ---------------------------------------------------------------------------
+# Ruleta de casino
+
+CASINO_ORDER = (0, 32, 15, 19, 4, 21, 2, 25, 17, 34, 6, 27, 13, 36, 11, 30, 8, 23, 10, 5, 24, 16, 33, 1, 20, 14, 31, 9, 22, 18, 29, 7, 28, 12, 35, 3, 26)
+CASINO_REDS = frozenset({1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36})
+POCKET_RGB = {"red": (200, 36, 46), "black": (22, 24, 30), "green": (22, 150, 74)}
+POCKET_TEXT = {"red": (239, 68, 68), "black": (226, 228, 234), "green": (34, 197, 94)}
+WHEEL_R = 128  # radio del borde de madera
+POCKET_OUT, POCKET_IN = 112, 84  # anillo de casillas
+TRACK_R, REST_R = 119, 97  # donde corre la bola y donde se queda
+
+
+def _pocket_color(number: int) -> str:
+    return "green" if number == 0 else "red" if number in CASINO_REDS else "black"
+
+
+def _pocket_angle(index: int) -> float:
+    """Ángulo (grados, sentido horario, 0 = derecha) del centro de una casilla con la rueda quieta."""
+    return -90 + index * 360 / len(CASINO_ORDER)
+
+
+@lru_cache(maxsize=1)
+def _casino_wheel() -> Image.Image:
+    """La rueda entera (sin bola), dibujada al doble y reducida. Se gira en cada fotograma."""
+    k = 2
+    size = (WHEEL_R * 2 + 8) * k
+    c = size / 2
+    wheel = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(wheel)
+    # Borde de madera con brillo.
+    draw.ellipse((c - WHEEL_R * k, c - WHEEL_R * k, c + WHEEL_R * k, c + WHEEL_R * k), fill=(74, 44, 24))
+    draw.ellipse((c - (WHEEL_R - 4) * k, c - (WHEEL_R - 4) * k, c + (WHEEL_R - 4) * k, c + (WHEEL_R - 4) * k), fill=(43, 26, 15))
+    draw.ellipse((c - (POCKET_OUT + 3) * k, c - (POCKET_OUT + 3) * k, c + (POCKET_OUT + 3) * k, c + (POCKET_OUT + 3) * k), fill=(201, 162, 39))
+    step = 360 / len(CASINO_ORDER)
+    for index, number in enumerate(CASINO_ORDER):
+        a = _pocket_angle(index)
+        draw.pieslice((c - POCKET_OUT * k, c - POCKET_OUT * k, c + POCKET_OUT * k, c + POCKET_OUT * k), a - step / 2, a + step / 2, fill=POCKET_RGB[_pocket_color(number)])
+    # Separadores dorados entre casillas.
+    for index in range(len(CASINO_ORDER)):
+        a = math.radians(_pocket_angle(index) - step / 2)
+        draw.line((c + math.cos(a) * POCKET_IN * k, c + math.sin(a) * POCKET_IN * k, c + math.cos(a) * POCKET_OUT * k, c + math.sin(a) * POCKET_OUT * k), fill=(201, 162, 39), width=k)
+    # Números girados hacia fuera.
+    font = _font(11 * k)
+    for index, number in enumerate(CASINO_ORDER):
+        a = _pocket_angle(index)
+        label = Image.new("RGBA", (28 * k, 16 * k), (0, 0, 0, 0))
+        ImageDraw.Draw(label).text((14 * k, 8 * k), str(number), font=font, fill=(255, 255, 255), anchor="mm")
+        label = label.rotate(-(a + 90), resample=Image.Resampling.BICUBIC, expand=True)
+        r = (POCKET_OUT - 9) * k
+        x, y = c + math.cos(math.radians(a)) * r, c + math.sin(math.radians(a)) * r
+        wheel.alpha_composite(label, (int(x - label.width / 2), int(y - label.height / 2)))
+    # Cono central de madera con aspas doradas.
+    draw = ImageDraw.Draw(wheel)
+    draw.ellipse((c - POCKET_IN * k, c - POCKET_IN * k, c + POCKET_IN * k, c + POCKET_IN * k), fill=(201, 162, 39))
+    draw.ellipse((c - (POCKET_IN - 3) * k, c - (POCKET_IN - 3) * k, c + (POCKET_IN - 3) * k, c + (POCKET_IN - 3) * k), fill=(92, 56, 30))
+    draw.ellipse((c - 58 * k, c - 58 * k, c + 58 * k, c + 58 * k), fill=(62, 37, 20))
+    for spoke in range(4):
+        a = math.radians(spoke * 90 + 45)
+        draw.line((c, c, c + math.cos(a) * 52 * k, c + math.sin(a) * 52 * k), fill=(214, 178, 74), width=5 * k)
+    draw.ellipse((c - 14 * k, c - 14 * k, c + 14 * k, c + 14 * k), fill=(230, 196, 92))
+    draw.ellipse((c - 6 * k, c - 6 * k, c + 6 * k, c + 6 * k), fill=(255, 236, 170))
+    return wheel.resize((size // k, size // k), Image.Resampling.LANCZOS)
+
+
+@lru_cache(maxsize=1)
+def _casino_table() -> Image.Image:
+    table = _gradient_radial((W, H), (16, 72, 44), (5, 22, 13))
+    shadow = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(shadow).ellipse((W / 2 - WHEEL_R - 6, H / 2 - WHEEL_R + 4, W / 2 + WHEEL_R + 6, H / 2 + WHEEL_R + 14), fill=170)
+    table.paste((0, 0, 0), (0, 0, W, H), shadow.filter(ImageFilter.GaussianBlur(10)))
+    return table
+
+
+def _gradient_radial(size: tuple[int, int], inner: tuple[int, int, int], outer: tuple[int, int, int]) -> Image.Image:
+    mask = _falloff().resize(size, Image.Resampling.BILINEAR)
+    return Image.composite(Image.new("RGB", size, inner), Image.new("RGB", size, outer), mask)
+
+
+def _ball(frame: Image.Image, x: float, y: float, alpha: float = 1.0) -> None:
+    draw = ImageDraw.Draw(frame)
+    shade = int(255 * alpha)
+    draw.ellipse((x - 5.5, y - 4.5, x + 5.5, y + 6.5), fill=_scale((0, 0, 0), 1 - 0.6 * alpha))
+    draw.ellipse((x - 5, y - 5, x + 5, y + 5), fill=(shade, shade, int(shade * 0.97)))
+    draw.ellipse((x - 2.6, y - 3.4, x + 0.6, y - 0.2), fill=(255, 255, 255))
+
+
+def _casino_frame(wheel_deg: float, ball_deg: float | None, ball_r: float, trail: list[tuple[float, float]] | None = None,
+                  win_index: int | None = None, glow: float = 0.0) -> Image.Image:
+    frame = _casino_table().copy()
+    wheel = _casino_wheel().rotate(-wheel_deg, resample=Image.Resampling.BICUBIC)
+    cx, cy = W / 2, H / 2
+    frame.paste(wheel, (int(cx - wheel.width / 2), int(cy - wheel.height / 2)), wheel)
+    if win_index is not None and glow > 0:
+        step = 360 / len(CASINO_ORDER)
+        a = _pocket_angle(win_index) + wheel_deg
+        number = CASINO_ORDER[win_index]
+        mask = Image.new("L", (W, H), 0)
+        md = ImageDraw.Draw(mask)
+        md.pieslice((cx - POCKET_OUT, cy - POCKET_OUT, cx + POCKET_OUT, cy + POCKET_OUT), a - step / 2, a + step / 2, fill=255)
+        md.ellipse((cx - POCKET_IN, cy - POCKET_IN, cx + POCKET_IN, cy + POCKET_IN), fill=0)
+        light = Image.new("RGB", (W, H), (0, 0, 0))
+        light.paste(_scale(POCKET_TEXT[_pocket_color(number)], min(1.0, glow * 1.4)), (0, 0, W, H), mask.filter(ImageFilter.GaussianBlur(5)))
+        frame = ImageChops.add(frame, light)
+        outline = Image.new("L", (W, H), 0)
+        od = ImageDraw.Draw(outline)
+        od.arc((cx - POCKET_OUT - 2, cy - POCKET_OUT - 2, cx + POCKET_OUT + 2, cy + POCKET_OUT + 2), a - step / 2, a + step / 2, fill=255, width=5)
+        frame.paste((255, 236, 170), (0, 0, W, H), outline.point(lambda v: int(v * glow)))
+    if ball_deg is not None:
+        for i, (tx, ty) in enumerate(trail or []):
+            _ball(frame, tx, ty, 0.25 + 0.2 * i)
+        rad = math.radians(ball_deg)
+        _ball(frame, cx + math.cos(rad) * ball_r, cy + math.sin(rad) * ball_r)
+    return frame
+
+
+def render_casino(number: int, seed: int | None = None) -> Animation:
+    """La rueda gira a un lado y la bola al otro; la bola cae, rebota entre casillas
+    vecinas y se queda en `number`, que se ilumina."""
+    rng = random.Random(seed)
+    index = CASINO_ORDER.index(number)
+    step = 360 / len(CASINO_ORDER)
+    spin_ms = 7000
+    start = rng.random() * 360
+    wheel_turns = 1.1 + rng.random() * 0.3
+    ball_turns = 6 + rng.random() * 1.5
+    settle = 0.86  # a partir de aquí la bola va pegada a su casilla
+    frames: list[Image.Image] = []
+    durations: list[int] = []
+    trail: list[tuple[float, float]] = []
+    now = 0
+    while now <= spin_ms:
+        u = now / spin_ms
+        wheel_deg = start - wheel_turns * 360 * (1 - (1 - u) ** 2)
+        k = min(1.0, u / settle)
+        rel = ball_turns * 360 * (1 - k) ** 2.6
+        # Caída al anillo de casillas con rebotes y saltos a las casillas de al lado.
+        drop = max(0.0, min(1.0, (u - 0.6) / 0.28))
+        radius = TRACK_R + (REST_R - TRACK_R) * (drop * drop * (3 - 2 * drop))
+        if 0 < drop < 1:
+            radius += 7 * abs(math.sin(drop * math.pi * 3.5)) * (1 - drop)
+            rel += step * 1.6 * math.sin(drop * math.pi * 4.5) * (1 - drop) ** 1.4
+        ball_deg = _pocket_angle(index) + wheel_deg + rel
+        rad = math.radians(ball_deg)
+        position = (W / 2 + math.cos(rad) * radius, H / 2 + math.sin(rad) * radius)
+        speed = ball_turns * 360 * 2.6 * (1 - k) ** 1.6 / spin_ms * FRAME_MS
+        visible_trail = trail[-2:] if speed > 6 else []
+        _push(frames, durations, _casino_frame(wheel_deg, ball_deg, radius, visible_trail))
+        trail.append(position)
+        now += FRAME_MS
+    final_wheel = start - wheel_turns * 360
+    final_ball = _pocket_angle(index) + final_wheel
+    color = _pocket_color(number)
+    label = {"red": "Rojo", "black": "Negro", "green": "Verde"}[color]
+    for frame_no in range(1, 12):
+        t = frame_no * FRAME_MS
+        frame = _casino_frame(final_wheel, final_ball, REST_R, win_index=index, glow=min(1.0, t / 300) * (0.75 + 0.25 * math.sin(t / 90)))
+        _pill(frame, POCKET_TEXT[color], str(number), label, max(0.0, (t - 200) / 300))
+        _push(frames, durations, frame)
+    durations[-1] += HOLD_MS
+    return Animation(_gif(frames, durations, dither=False), _png(frames[-1]), spin_ms + 11 * FRAME_MS)
+
+
+def render_casino_still() -> bytes:
+    frame = _casino_frame(0, -90 + 12, TRACK_R)
+    draw = ImageDraw.Draw(frame)
+    _text_center(draw, W / 2, H - 30, "Elige cuánto y a qué color", _font(13, bold=False), (190, 210, 196))
+    return _png(frame)
 
 
 # ---------------------------------------------------------------------------
@@ -769,7 +944,7 @@ def render_coin(won: bool, low_label: str, seed: int | None = None) -> Animation
         _push(frames, durations, frame)
         now += FRAME_MS
     durations[-1] += HOLD_MS
-    return Animation(_gif(frames, durations), _png(frames[-1]), spin_ms + 480)
+    return Animation(_gif(frames, durations, dither=False), _png(frames[-1]), spin_ms + 480)
 
 
 # ---------------------------------------------------------------------------
@@ -786,7 +961,8 @@ def _circle_avatar(data: bytes | None, size: int, initial: str, rgb: tuple[int, 
     if avatar is None:
         avatar = Image.new("RGB", (size, size), rgb)
         draw = ImageDraw.Draw(avatar)
-        _text_center(draw, size / 2, size / 2 - 14, initial.upper()[:1] or "?", _font(22), (255, 255, 255))
+        letter = next((c for c in initial if c.isalnum()), "?").upper()
+        _text_center(draw, size / 2, size / 2 - 14, letter, _font(22), (255, 255, 255))
     mask = Image.new("L", (size * 4, size * 4), 0)
     ImageDraw.Draw(mask).ellipse((0, 0, size * 4 - 1, size * 4 - 1), fill=255)
     out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
@@ -835,9 +1011,9 @@ def render_banner(cfg: dict[str, Any], winners: list[tuple[str, bytes | None]], 
     _spaced(draw, 56, 58, "GACHAPON · BANNER SEMANAL", _font(17), 2.2, rgb)
     name = cfg["banner_name"]
     size = 80
-    while draw.textlength(name, font=_font(size)) > BANNER_W * 0.66 and size > 34:
+    while rt.text_width(name, _font(size)) > BANNER_W * 0.66 and size > 34:
         size -= 2
-    draw.text((52, 86), name, font=_font(size), fill=(255, 255, 255))
+    rt.draw_text(draw, (52, 86), rt.fit_text(name, _font(size), BANNER_W * 0.7), _font(size), (255, 255, 255))
     chance = base_chance(cfg) * 100
     chance_text = f"{chance:.2f}".rstrip("0").rstrip(".").replace(".", ",")
     draw.text((56, 106 + size), f"{chance_text} % por tirada · seguro a las {cfg['hard_pity']}", font=_font(22, bold=False), fill=(200, 202, 210))
@@ -852,9 +1028,9 @@ def render_banner(cfg: dict[str, Any], winners: list[tuple[str, bytes | None]], 
             draw.ellipse((x - 4, cy - 28, x + 52, cy + 28), outline=rgb, width=3)
         face = _circle_avatar(avatar, 48, winner_name, AVATAR_COLORS[sum(map(ord, winner_name)) % len(AVATAR_COLORS)])
         canvas.paste(face, (x, int(cy - 24)), face)
-        label = winner_name if len(winner_name) <= 16 else winner_name[:15] + "…"
-        draw.text((x + 60, cy - 14), label, font=_font(21), fill=(255, 255, 255) if index == 0 else (205, 207, 214))
-        x += 60 + int(draw.textlength(label, font=_font(21))) + 30
+        label = rt.fit_text(winner_name, _font(21), 190)
+        width = rt.draw_text(draw, (x + 60, cy - 14), label, _font(21), (255, 255, 255) if index == 0 else (205, 207, 214))
+        x += 60 + int(width) + 30
         if x > BANNER_W - 160:
             break
     tag = ".nachapon"

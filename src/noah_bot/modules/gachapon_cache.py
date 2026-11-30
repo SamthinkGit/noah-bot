@@ -1,0 +1,172 @@
+"""Caché en disco de las animaciones del gachapon.
+
+Generar un GIF cuesta 1-2 s de CPU, y ese era casi todo el retraso al tirar. Como los
+resultados posibles son pocos (cada premio de la cinta, cada premio del gacha, los 37
+números de la ruleta, cara o cruz), cada uno se genera una vez y se guarda:
+
+    gachapon_media/anim/<servidor>/<firma>/<clave>-<variante>.gif / .png / .json
+
+La «firma» resume lo que cambia el dibujo (rarezas, premios, color del banner…): si
+el admin toca algo, la firma cambia, se usan animaciones nuevas y las viejas se borran.
+Al arrancar y tras cada cambio se preparan en segundo plano (`prewarm`). Si se pide
+una que aún no está, se genera en el momento como antes.
+"""
+
+import asyncio
+import hashlib
+import json
+import logging
+import random
+import shutil
+from pathlib import Path
+from typing import Any, Callable
+
+from noah_bot.modules import gachapon as gp
+from noah_bot.modules import gachapon_art as art
+
+log = logging.getLogger(__name__)
+ART_VERSION = "3"  # súbelo si cambia el dibujo, para no reutilizar GIF viejos
+SHARED = "comun"  # la ruleta de casino no depende del servidor
+REEL_VARIANTS = 2
+STAR_VARIANTS = 1
+Render = Callable[[int], art.Animation]
+
+
+def _short(text: str) -> str:
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()[:12]
+
+
+class AnimationCache:
+    def __init__(self, root: str | Path = "gachapon_media/anim") -> None:
+        self.root = Path(root)
+        self._locks: dict[str, asyncio.Lock] = {}
+        self._warming: dict[str, asyncio.Task] = {}
+
+    # -- firmas y rutas ------------------------------------------------------
+
+    @staticmethod
+    def signature(cfg: dict[str, Any]) -> str:
+        relevant = {key: cfg.get(key) for key in ("rarities", "banner_color", "banner_name", "roulette", "spin_price", "gacha", "cosmetics")}
+        return _short(ART_VERSION + json.dumps(relevant, sort_keys=True, ensure_ascii=False))
+
+    def _dir(self, scope: str, signature: str) -> Path:
+        return self.root / scope / signature
+
+    def _variants(self, folder: Path, key: str) -> list[Path]:
+        return sorted(folder.glob(f"{key}-*.json")) if folder.exists() else []
+
+    def _load(self, meta: Path) -> art.Animation | None:
+        try:
+            info = json.loads(meta.read_text(encoding="utf-8"))
+            return art.Animation(meta.with_suffix(".gif").read_bytes(), meta.with_suffix(".png").read_bytes(), int(info["duration_ms"]))
+        except (OSError, ValueError, KeyError):
+            return None
+
+    def _save(self, folder: Path, key: str, variant: int, animation: art.Animation) -> None:
+        folder.mkdir(parents=True, exist_ok=True)
+        base = folder / f"{key}-{variant}"
+        base.with_suffix(".gif").write_bytes(animation.gif)
+        base.with_suffix(".png").write_bytes(animation.still)
+        base.with_suffix(".json").write_text(json.dumps({"duration_ms": animation.duration_ms}), encoding="utf-8")
+
+    async def _get(self, scope: str, signature: str, key: str, render: Render, variants: int) -> art.Animation:
+        folder = self._dir(scope, signature)
+        stored = self._variants(folder, key)
+        if stored:
+            animation = await asyncio.to_thread(self._load, random.choice(stored))
+            if animation is not None:
+                return animation
+        # No está: se genera ahora. Con candado, para no generar dos veces la misma.
+        lock = self._locks.setdefault(f"{scope}/{signature}/{key}", asyncio.Lock())
+        async with lock:
+            stored = self._variants(folder, key)
+            if stored:
+                animation = await asyncio.to_thread(self._load, stored[0])
+                if animation is not None:
+                    return animation
+            variant = random.randrange(variants)
+            animation = await asyncio.to_thread(render, variant)
+            await asyncio.to_thread(self._save, folder, key, variant, animation)
+            return animation
+
+    # -- animaciones concretas -----------------------------------------------
+
+    def _reel_job(self, cfg: dict[str, Any], reward: dict[str, Any]) -> tuple[str, Render, int]:
+        return f"cinta{reward['id']}", lambda seed: art.render_roulette(cfg, reward, seed=seed), REEL_VARIANTS
+
+    def _star_job(self, cfg: dict[str, Any], rarity_id: str, name: str) -> tuple[str, Render, int]:
+        key = f"estrella-{rarity_id}-{_short(name)}"
+        return key, lambda seed: art.render_star(cfg, {"rarity": rarity_id, "name": name}, seed=seed), STAR_VARIANTS
+
+    def _coin_job(self, cfg: dict[str, Any], won: bool) -> tuple[str, Render, int]:
+        low = f"{gp.roulette_minimum(cfg)}p"
+        return f"moneda-{int(won)}-{low}", lambda seed: art.render_coin(won, low, seed=seed), 1
+
+    async def reel(self, guild_id: int, cfg: dict[str, Any], reward: dict[str, Any]) -> art.Animation:
+        key, render, variants = self._reel_job(cfg, reward)
+        return await self._get(str(guild_id), self.signature(cfg), key, render, variants)
+
+    async def star(self, guild_id: int, cfg: dict[str, Any], rarity_id: str, name: str) -> art.Animation:
+        key, render, variants = self._star_job(cfg, rarity_id, name)
+        return await self._get(str(guild_id), self.signature(cfg), key, render, variants)
+
+    async def coin(self, guild_id: int, cfg: dict[str, Any], won: bool) -> art.Animation:
+        key, render, variants = self._coin_job(cfg, won)
+        return await self._get(str(guild_id), self.signature(cfg), key, render, variants)
+
+    async def casino(self, number: int) -> art.Animation:
+        return await self._get(SHARED, ART_VERSION, f"ruleta{number}", lambda seed: art.render_casino(number, seed=seed), 1)
+
+    # -- preparar en segundo plano --------------------------------------------
+
+    def _jobs(self, cfg: dict[str, Any]) -> list[tuple[str, Render, int]]:
+        jobs = [self._reel_job(cfg, reward) for reward in cfg["roulette"]]
+        jobs.append(self._star_job(cfg, gp.DEST_ID, cfg["banner_name"]))
+        for rarity in cfg["rarities"]:
+            for item in gp.gacha_pool(cfg, rarity["id"]):
+                name = gp.cosmetic_title(item) if item["type"] == "cosmetic" else item["name"]
+                jobs.append(self._star_job(cfg, rarity["id"], name))
+        jobs += [self._coin_job(cfg, True), self._coin_job(cfg, False)]
+        return jobs
+
+    def prewarm(self, guild_id: int, cfg: dict[str, Any], *, include_casino: bool = False) -> None:
+        """Prepara en segundo plano lo que falte. Si ya había una preparación en marcha
+        para este servidor, la cancela (la config ha vuelto a cambiar)."""
+        scope = str(guild_id)
+        running = self._warming.get(scope)
+        if running is not None and not running.done():
+            running.cancel()
+        self._warming[scope] = asyncio.create_task(self._prewarm(scope, cfg, include_casino))
+
+    async def _prewarm(self, scope: str, cfg: dict[str, Any], include_casino: bool) -> None:
+        signature = self.signature(cfg)
+        await asyncio.to_thread(self._clean, scope, signature)
+        made = 0
+        try:
+            work: list[tuple[str, str, str, Render, int]] = [(scope, signature, *job) for job in self._jobs(cfg)]
+            if include_casino:
+                for number in gp.CASINO_WHEEL:
+                    work.append((SHARED, ART_VERSION, f"ruleta{number}", lambda seed, n=number: art.render_casino(n, seed=seed), 1))
+            for job_scope, job_sig, key, render, variants in work:
+                folder = self._dir(job_scope, job_sig)
+                for variant in range(variants):
+                    if (folder / f"{key}-{variant}.json").exists():
+                        continue
+                    animation = await asyncio.to_thread(render, variant)
+                    await asyncio.to_thread(self._save, folder, key, variant, animation)
+                    made += 1
+                    await asyncio.sleep(0.05)  # deja respirar al bot entre animación y animación
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("No se pudieron preparar las animaciones del gachapon (%s)", scope)
+        if made:
+            log.info("Gachapon: %s animaciones preparadas para %s", made, scope)
+
+    def _clean(self, scope: str, keep: str) -> None:
+        folder = self.root / scope
+        if not folder.exists():
+            return
+        for child in folder.iterdir():
+            if child.is_dir() and child.name != keep:
+                shutil.rmtree(child, ignore_errors=True)

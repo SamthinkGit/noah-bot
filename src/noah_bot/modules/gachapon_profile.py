@@ -14,6 +14,7 @@ from typing import Any
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
+from noah_bot.modules import rich_text as rt
 from noah_bot.modules.gachapon import hex_to_rgb
 from noah_bot.modules.gachapon_art import _circle_avatar, _font, _glow, _mix, _starfield, _star_points
 
@@ -234,7 +235,7 @@ def _fallback_face(name: str, size: int) -> Image.Image:
     """Sin foto: círculo con degradado y la inicial grande."""
     face = _gradient((size, size), (59, 165, 93), (29, 111, 134), "d").convert("RGBA")
     draw = ImageDraw.Draw(face)
-    initial = (name.strip()[:1] or "?").upper()
+    initial = next((c for c in name if c.isalnum()), "?").upper()
     font = _font(int(size * 0.5))
     box = draw.textbbox((0, 0), initial, font=font)
     draw.text(((size - (box[2] - box[0])) / 2 - box[0], (size - (box[3] - box[1])) / 2 - box[1]), initial, font=font, fill=WHITE)
@@ -291,12 +292,20 @@ def _effect(image: Image.Image, fx: str, acc: RGB) -> Image.Image:
 
 
 def _fit(draw: ImageDraw.ImageDraw, text: str, size: int, max_width: float) -> Any:
+    """Fuente más grande (hasta `size`) con la que el nombre cabe. Mide con las fuentes
+    de respaldo, porque los nombres traen símbolos y emojis."""
+    _ = draw
     while size > 14:
         font = _font(size * S)
-        if draw.textlength(text, font=font) <= max_width:
+        if rt.text_width(text, font) <= max_width:
             return font
         size -= 2
     return _font(14 * S)
+
+
+def _name(draw: ImageDraw.ImageDraw, xy: tuple[float, float], text: str, font: Any, max_width: float, fill: RGB = WHITE) -> float:
+    """Dibuja un nombre (con símbolos, emojis…) recortado a `max_width`."""
+    return rt.draw_text(draw, xy, rt.fit_text(text, font, max_width), font, fill)
 
 
 def _spaced_mask(size: tuple[int, int], x: float, y: float, text: str, font: Any, spacing: float) -> tuple[Image.Image, float]:
@@ -344,7 +353,7 @@ def _credencial(data: ProfileData) -> Image.Image:
     image.paste((5, 6, 10, 255), (0, 0, W, H), shade)
     image = _avatar(image, data, 190 * S, 205 * S, 108 * S)
     draw = ImageDraw.Draw(image)
-    draw.text((360 * S, 70 * S), data.name, font=_fit(draw, data.name, 58, 540 * S), fill=WHITE)
+    _name(draw, (360 * S, 70 * S), data.name, _fit(draw, data.name, 58, 540 * S), 540 * S)
     mask, _ = _spaced_mask(image.size, 362 * S, 146 * S, data.title.upper(), _font(17 * S), 2.4 * S)
     _paint(image, mask, data.color)
     line, ld = _mask(image.size)
@@ -362,9 +371,8 @@ def _credencial(data: ProfileData) -> Image.Image:
         for name, _rarity, color in data.showcase[:3]:
             image = _gem(image, x + 9 * S, 342 * S, 9 * S, hex_to_rgb(color))
             draw = ImageDraw.Draw(image)
-            label = name if len(name) <= 22 else name[:21] + "…"
-            draw.text((x + 26 * S, 331 * S), label, font=_font(16 * S), fill=WHITE)
-            x += 26 * S + draw.textlength(label, font=_font(16 * S)) + 28 * S
+            width = _name(draw, (x + 26 * S, 331 * S), name, _font(16 * S), 190 * S)
+            x += 26 * S + width + 28 * S
             if x > 880 * S:
                 break
     if data.rank:
@@ -391,7 +399,7 @@ def _vitrina(data: ProfileData) -> Image.Image:
     draw.ellipse((150 * S - 100 * S, top - 100 * S, 150 * S + 100 * S, top + 100 * S), fill=DARK)
     image = _avatar(image, data, 150 * S, top, 88 * S)
     draw = ImageDraw.Draw(image)
-    draw.text((272 * S, top + 8 * S), data.name, font=_fit(draw, data.name, 48, 420 * S), fill=WHITE)
+    _name(draw, (272 * S, top + 8 * S), data.name, _fit(draw, data.name, 48, 420 * S), 420 * S)
     font = _font(15 * S)
     chip_w = draw.textlength(data.title, font=font) + 28 * S
     _overlay(image, (272 * S, top + 66 * S, 272 * S + chip_w, top + 94 * S), 14 * S, acc + (46,))
@@ -419,8 +427,7 @@ def _vitrina(data: ProfileData) -> Image.Image:
         ImageDraw.Draw(image).rounded_rectangle((x, y, x + w - 1, y + h - 1), 12 * S, outline=_mix(DARK, rgb, 0.6), width=S + 1)
         image = _gem(image, x + 40 * S, y + h / 2, 18 * S, rgb)
         draw = ImageDraw.Draw(image)
-        label = name if len(name) <= 20 else name[:19] + "…"
-        draw.text((x + 74 * S, y + 24 * S), label, font=_font(18 * S), fill=WHITE)
+        _name(draw, (x + 74 * S, y + 24 * S), name, _font(18 * S), w - 86 * S)
         mask, _ = _spaced_mask(image.size, x + 75 * S, y + 54 * S, rarity_name.upper(), _font(12 * S), 1.6 * S)
         _paint(image, mask, rgb)
     _border(image, data.color, 0.5)
@@ -443,7 +450,8 @@ def _carta(data: ProfileData) -> Image.Image:
     _overlay(inner, (b + 18 * S, b + 18 * S, W - b - 18 * S, b + 110 * S), 14 * S, (5, 6, 10, 140))
     draw = ImageDraw.Draw(inner)
     font = _fit(draw, data.name, 44, W - 120 * S)
-    draw.text((W / 2 - draw.textlength(data.name, font=font) / 2, b + 26 * S), data.name, font=font, fill=WHITE)
+    shown = rt.fit_text(data.name, font, W - 120 * S)
+    rt.draw_text(draw, (W / 2 - rt.text_width(shown, font) / 2, b + 26 * S), shown, font, WHITE)
     title_font = _font(14 * S)
     tw = _spaced_width(draw, data.title.upper(), title_font, 2.2 * S)
     mask, _ = _spaced_mask(inner.size, W / 2 - tw / 2, b + 80 * S, data.title.upper(), title_font, 2.2 * S)
@@ -460,9 +468,9 @@ def _carta(data: ProfileData) -> Image.Image:
         _overlay(inner, (x, 690 * S, x + 166 * S, 782 * S), 12 * S, (5, 6, 10, 153))
         inner = _gem(inner, x + 83 * S, 722 * S, 15 * S, hex_to_rgb(color))
         draw = ImageDraw.Draw(inner)
-        label = name if len(name) <= 16 else name[:15] + "…"
         lf = _font(14 * S)
-        draw.text((x + 83 * S - draw.textlength(label, font=lf) / 2, 750 * S), label, font=lf, fill=WHITE)
+        label = rt.fit_text(name, lf, 150 * S)
+        rt.draw_text(draw, (x + 83 * S - rt.text_width(label, lf) / 2, 750 * S), label, lf, WHITE)
     inner = _effect(inner, data.look.get("fx", "fx-none"), acc)
     clip = Image.new("L", (W, H), 0)
     ImageDraw.Draw(clip).rounded_rectangle((b, b, W - b - 1, H - b - 1), 20 * S, fill=255)
