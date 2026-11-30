@@ -259,12 +259,15 @@ def build_banner_view(guild: discord.Guild, store: gp.GachaponStore, session: Se
         items.append(discord.MediaGalleryItem(f"attachment://{BANNER_FILE}", description=f"Banner: {cfg['banner_name']}"))
         box.add_item(discord.ui.MediaGallery(*items))
         box.add_item(discord.ui.TextDisplay(_bets_text(guild, store)))
-        # Todos grises menos Gacha, que es el protagonista del banner.
+        # Arriba los juegos (todos grises menos Gacha, el protagonista); abajo lo de consultar.
         row = discord.ui.ActionRow()
         row.add_item(_button("bet", "Nueva apuesta", GREY_BUTTON))
         row.add_item(_button("casino", "Ruleta", GREY_BUTTON))
         row.add_item(_button("reel", "Cinta", GREY_BUTTON))
         row.add_item(_button("gacha", "Gacha", discord.ButtonStyle.primary))
+        box.add_item(row)
+        row = discord.ui.ActionRow()
+        row.add_item(_button("results", "Resultados", GREY_BUTTON))
         row.add_item(_button("commands", "Comandos", GREY_BUTTON))
         box.add_item(row)
         view.add_item(box)
@@ -281,47 +284,42 @@ def build_banner_view(guild: discord.Guild, store: gp.GachaponStore, session: Se
         box.add_item(discord.ui.MediaGallery(discord.MediaGalleryItem(f"attachment://{session.screen[0]}")))
     if session.last:
         box.add_item(discord.ui.TextDisplay(session.last))
+    # Las monedas de quien juega, siempre a la vista.
+    coins = f"🪙 Tienes **{user['coins']}p**"
     if casino:
-        box.add_item(discord.ui.TextDisplay(f"-# Apuestas {session.bet}p · tienes {user['coins']}p · rojo o negro ×2, verde ×{gp.CASINO_GREEN_MULT}"))
-        row = discord.ui.ActionRow()
-        if session.busy:
-            row.add_item(_button("busy", "Girando…", GREY_BUTTON, disabled=True))
-        else:
-            row.add_item(_button("amount", f"Apuesta: {session.bet}p", GREY_BUTTON))
-            row.add_item(_button("play", "🔴 Rojo", GREY_BUTTON, arg="red"))
-            row.add_item(_button("play", "⚫ Negro", GREY_BUTTON, arg="black"))
-            row.add_item(_button("play", "🟢 Verde", GREY_BUTTON, arg="green"))
-            row.add_item(_button("exit", "Salir", GREY_BUTTON))
-        box.add_item(row)
-        view.add_item(box)
-        return view
-    if roulette:
+        info = f"{coins} · apuestas **{session.bet}p**\n-# Rojo o negro paga ×2, verde ×{gp.CASINO_GREEN_MULT}. Cambia la apuesta con el primer botón."
+    elif roulette:
         tokens = user["r_tokens"]
-        info = f"-# {tokens} {'tirada' if tokens == 1 else 'tiradas'} de cinta · {user['coins']}p · la primera del día es gratis"
+        info = f"{coins} · 🎟️ **{tokens}** {'tirada' if tokens == 1 else 'tiradas'} de cinta\n-# La primera del día es gratis."
     else:
         tokens = user["g_tokens"]
-        info = (
-            f"-# Pity {gp_fmt(user['pity'])}/{cfg['hard_pity']} · {tokens} {'tirada' if tokens == 1 else 'tiradas'} de gacha · "
-            f"{user['coins']}p"
-        )
+        info = f"{coins} · 🎟️ **{tokens}** {'tirada' if tokens == 1 else 'tiradas'} de gacha\n-# Pity {gp_fmt(user['pity'])}/{cfg['hard_pity']}"
     box.add_item(discord.ui.TextDisplay(info))
     row = discord.ui.ActionRow()
     if session.busy:
-        row.add_item(_button("busy", "Girando…" if roulette else "Abriendo…", GREY_BUTTON, disabled=True))
+        row.add_item(_button("busy", "Abriendo…" if session.mode == "gacha" else "Girando…", GREY_BUTTON, disabled=True))
+        box.add_item(row)
+        view.add_item(box)
+        return view
+    if casino:
+        row.add_item(_button("amount", f"Apuesta: {session.bet}p", GREY_BUTTON))
+        row.add_item(_button("play", "🔴 Rojo", GREY_BUTTON, arg="red"))
+        row.add_item(_button("play", "⚫ Negro", GREY_BUTTON, arg="black"))
+        row.add_item(_button("play", "🟢 Verde", GREY_BUTTON, arg="green"))
+        box.add_item(row)
+        row = discord.ui.ActionRow()
+        row.add_item(_button("hist", "Historial", GREY_BUTTON))
+        row.add_item(_button("exit", "Salir", GREY_BUTTON))
     elif session.double:
         row.add_item(_button("cash", f"Cobrar {cfg['spin_price']}p", GREY_BUTTON))
         row.add_item(_button("flip", "Lanzar moneda", GREY_BUTTON))
-    elif roulette:
-        price = cfg["spin_price"]
-        row.add_item(_button("spin", f"Tirar ({tokens})", GREY_BUTTON, disabled=tokens <= 0))
-        row.add_item(_button("buy", f"Comprar 1 ({price}p)", discord.ButtonStyle.secondary, arg="r1"))
-        row.add_item(_button("buy", f"Comprar 5 ({price * 5}p)", discord.ButtonStyle.secondary, arg="r5"))
-        row.add_item(_button("exit", "Salir", discord.ButtonStyle.secondary))
     else:
-        row.add_item(_button("pull", f"Tirar ({tokens})", discord.ButtonStyle.primary, disabled=tokens <= 0))
-        row.add_item(_button("buy", f"Comprar 1 ({gp.PULL_PRICE}p)", discord.ButtonStyle.secondary, arg="g1"))
-        row.add_item(_button("buy", f"Comprar {gp.PACK_SIZE} ({gp.PACK_PRICE}p)", discord.ButtonStyle.secondary, arg=f"g{gp.PACK_SIZE}"))
-        row.add_item(_button("exit", "Salir", discord.ButtonStyle.secondary))
+        tokens = user["r_tokens"] if roulette else user["g_tokens"]
+        style = GREY_BUTTON if roulette else discord.ButtonStyle.primary
+        row.add_item(_button("spin" if roulette else "pull", "Tirar", style, disabled=tokens <= 0))
+        row.add_item(_button("shop", "Comprar", GREY_BUTTON))
+        row.add_item(_button("hist", "Historial", GREY_BUTTON))
+        row.add_item(_button("exit", "Salir", GREY_BUTTON))
     box.add_item(row)
     view.add_item(box)
     return view
@@ -362,6 +360,8 @@ async def post_banner(bot: discord.Client, channel: discord.abc.Messageable, gui
 async def _prepare_mode(bot: discord.Client, guild: discord.Guild, session: Session, user_id: int, mode: str) -> None:
     store = _store(bot)
     cfg = store.config(guild.id)
+    if session.player_id != user_id:
+        session.bet = gp.CASINO_BETS[1]  # cada persona empieza con la apuesta de siempre
     session.mode, session.player_id = mode, user_id
     session.busy = session.double = False
     session.last = None
@@ -460,6 +460,11 @@ async def on_banner_button(interaction: discord.Interaction, action: str, arg: s
     if action == "commands":
         await interaction.response.send_message(view=CommandsView(bot, guild, message, _is_admin(user)), ephemeral=True, allowed_mentions=NO_MENTIONS)
         return
+    if action in ("results", "hist"):
+        # «Resultados» es de todo el mundo; «Historial», de quien lo pulsa.
+        who = None if action == "results" else user.id
+        await interaction.response.send_message(view=build_history_view(guild, _store(bot), who), ephemeral=True, allowed_mentions=NO_MENTIONS)
+        return
     if action == "bet":
         await interaction.response.send_modal(NewBetModal(guild.id))
         return
@@ -495,9 +500,13 @@ async def on_banner_button(interaction: discord.Interaction, action: str, arg: s
         if session.busy:
             await interaction.response.defer()
             return
-        bets = gp.CASINO_BETS
-        session.bet = bets[(bets.index(session.bet) + 1) % len(bets)] if session.bet in bets else bets[0]
-        await interaction.response.edit_message(view=build_banner_view(guild, _store(bot), session))
+        await interaction.response.send_modal(CasinoBetModal(message, session, _store(bot).user(guild.id, user.id)["coins"]))
+    elif action == "shop":
+        if session.mode not in ("reel", "gacha") or session.busy:
+            await interaction.response.defer()
+            return
+        kind = "r" if session.mode == "reel" else "g"
+        await interaction.response.send_modal(BuyModal(message, session, kind, _store(bot).config(guild.id)))
     elif action == "play" and arg in ("red", "black", "green"):
         await _casino(interaction, message, session, arg)
 
@@ -521,20 +530,23 @@ async def _confirm_buy(interaction: discord.Interaction, banner: discord.Message
     assert guild is not None
     store = _store(interaction.client)
     cfg = store.config(guild.id)
-    if (kind, amount) not in (("r", 1), ("r", 5), ("g", 1), ("g", gp.PACK_SIZE)):
-        await _ephemeral(interaction, "Esa compra no existe.")
+    if kind not in ("r", "g") or not 1 <= amount <= gp.MAX_BUY:
+        await _ephemeral(interaction, f"Puedes comprar de 1 a {gp.MAX_BUY} tiradas de una vez.")
         return
     price = gp.pack_price(kind, amount, cfg)
     coins = store.user(guild.id, interaction.user.id)["coins"]
     what = f"{amount} {'tirada' if amount == 1 else 'tiradas'} de {'cinta' if kind == 'r' else 'gacha'}"
-    if kind == "g" and amount == gp.PACK_SIZE:
-        what += " (oferta)"
+    rows = [("Precio", f"{price}p")]
+    if kind == "g" and amount >= gp.PACK_SIZE:
+        packs = amount // gp.PACK_SIZE
+        rows.append(("Oferta", f"{packs * gp.PACK_SIZE} a {gp.PACK_PRICE}p cada {gp.PACK_SIZE}"))
+    rows += [("Tienes", f"{coins}p"), ("Te quedan", f"{coins - price}p") if coins >= price else ("Te faltan", f"{price - coins}p")]
     view = ConfirmView(
         interaction.user.id,
         title="🛒 Confirmar compra",
         body=f"**{what}**",
-        rows=[("Precio", f"{price}p"), ("Tienes", f"{coins}p"), ("Te quedan", f"{coins - price}p") if coins >= price else ("Te faltan", f"{price - coins}p")],
-        confirm_label=f"Comprar {amount} ({price}p)",
+        rows=rows,
+        confirm_label=f"Comprar por {price}p",
         can_confirm=coins >= price,
     )
 
@@ -604,6 +616,8 @@ async def _spin(interaction: discord.Interaction, message: discord.Message, sess
         await _play(interaction, message, session, animation, "cinta.gif")
         session.double = reward["kind"] == "don"
         session.last = _roulette_result_text(cfg, reward, pity_added)
+        if reward["kind"] != "don":  # el doble o nada se apunta al decidir
+            store.add_history(guild.id, interaction.user.id, "reel", gp.roulette_name(cfg, reward))
         if reward["kind"] in ("gacha", "item") and gp.is_rare(cfg, reward["rarity"]):
             await _announce(message.channel, f"🎰 <@{interaction.user.id}> ha sacado **{gp.roulette_name(cfg, reward)}** en la cinta.", interaction.user.id)
     finally:
@@ -625,6 +639,7 @@ async def _double(interaction: discord.Interaction, message: discord.Message, se
     if not flip:
         _, amount = store.settle_double(guild.id, interaction.user.id, flip=False)
         session.last = f"**Doble o nada** · cobras **+{amount}p**"
+        store.add_history(guild.id, interaction.user.id, "reel", f"Doble o nada · cobra {amount}p")
         await interaction.response.edit_message(view=build_banner_view(guild, store, session))
         return
     session.busy = True
@@ -634,6 +649,7 @@ async def _double(interaction: discord.Interaction, message: discord.Message, se
         animation = await anim_cache.coin(guild.id, cfg, won)
         await _play(interaction, message, session, animation, "moneda.gif")
         session.last = f"**Doble o nada** · {'¡doble!' if won else 'te quedas el mínimo'} **+{amount}p**"
+        store.add_history(guild.id, interaction.user.id, "reel", f"Doble o nada · {'¡doble! ' if won else 'mínimo '}{amount}p")
     finally:
         session.busy = False
         session.touched = time.monotonic()
@@ -669,6 +685,8 @@ async def _casino(interaction: discord.Interaction, message: discord.Message, se
         else:
             session.last = f"{head} · pierdes {result['amount']}p"
         session.last += f"\n-# Apostaste {result['amount']}p a {CASINO_LABELS[color].lower()}"
+        outcome = f"gana {result['payout']}p" if result["won"] else f"pierde {result['amount']}p"
+        store.add_history(guild.id, interaction.user.id, "casino", f"{CASINO_DOTS[landed]} {number} · {result['amount']}p a {CASINO_LABELS[color].lower()} · {outcome}")
         if pity_added:
             session.last += f" · +{gp_fmt(pity_added)} de pity en el gacha por apostar hoy"
         if result["won"] and color == "green":
@@ -699,6 +717,7 @@ async def _pull(interaction: discord.Interaction, message: discord.Message, sess
         await _play(interaction, message, session, animation, "gacha.gif")
         coins = f" · +{result['coins']}p" if result["coins"] else ""
         session.last = f"{_rarity_tag(cfg, result['rarity'])} · **{result['icon']} {result['name']}**{coins}"
+        store.add_history(guild.id, interaction.user.id, "gacha", f"{result['icon']} {result['name']} · {gp.rarity(cfg, result['rarity'])['name']}")
         if result.get("cosmetic"):
             if result.get("new"):
                 session.last += "\n-# ¡Nuevo cosmético! Equípalo con **Personalizar** en `.nachapon profile`."
@@ -732,6 +751,95 @@ async def _grant_banner_role(guild: discord.Guild, member: discord.abc.User, cfg
         return
     with suppress(discord.HTTPException):
         await member.add_roles(role, reason="Gachapon: premio destacado")
+
+
+# ---------------------------------------------------------------------------
+# Comprar, cantidad de la ruleta e historial
+
+
+def _parse_int(text: str) -> int | None:
+    try:
+        return int(text.strip().lower().rstrip("p").strip())
+    except ValueError:
+        return None
+
+
+class CasinoBetModal(discord.ui.Modal, title="Apuesta de la ruleta"):
+    def __init__(self, banner: discord.Message, session: Session, coins: int) -> None:
+        super().__init__(timeout=300)
+        self.banner, self.session = banner, session
+        self.amount_input = discord.ui.TextInput(max_length=5, default=str(session.bet), placeholder="25")
+        self.add_item(discord.ui.Label(
+            text="¿Cuánto quieres apostar?",
+            description=f"Tienes {coins}p. De 1 a {gp.CASINO_MAX_BET}p por tirada.",
+            component=self.amount_input,
+        ))
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        guild = interaction.guild
+        if guild is None:
+            return
+        amount = _parse_int(self.amount_input.value)
+        if amount is None or not 1 <= amount <= gp.CASINO_MAX_BET:
+            await _ephemeral(interaction, f"Escribe un número de 1 a {gp.CASINO_MAX_BET}, por ejemplo 25.")
+            return
+        if self.session.mode != "casino" or self.session.player_id != interaction.user.id:
+            await _ephemeral(interaction, "Ya no es tu turno en la ruleta.")
+            return
+        self.session.bet = amount
+        self.session.touched = time.monotonic()
+        await interaction.response.defer()
+        with suppress(discord.HTTPException):
+            await self.banner.edit(view=build_banner_view(guild, _store(interaction.client), self.session), allowed_mentions=NO_MENTIONS)
+
+
+class BuyModal(discord.ui.Modal, title="Comprar tiradas"):
+    def __init__(self, banner: discord.Message, session: Session, kind: str, cfg: dict[str, Any]) -> None:
+        super().__init__(timeout=300)
+        self.banner, self.session, self.kind = banner, session, kind
+        if kind == "r":
+            price = f"{cfg['spin_price']}p cada una."
+        else:
+            price = f"{gp.PULL_PRICE}p cada una; cada {gp.PACK_SIZE} cuestan {gp.PACK_PRICE}p."
+        self.amount_input = discord.ui.TextInput(max_length=3, default="1")
+        self.add_item(discord.ui.Label(
+            text=f"¿Cuántas tiradas de {'cinta' if kind == 'r' else 'gacha'}?",
+            description=f"{price} Antes de pagar te pido confirmación.",
+            component=self.amount_input,
+        ))
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        amount = _parse_int(self.amount_input.value)
+        if amount is None or not 1 <= amount <= gp.MAX_BUY:
+            await _ephemeral(interaction, f"Escribe un número de 1 a {gp.MAX_BUY}.")
+            return
+        await _confirm_buy(interaction, self.banner, self.session, self.kind, amount)
+
+
+GAME_ICONS = {"casino": "🎰", "reel": "🎞️", "gacha": "✦"}
+GAME_NAMES = {"casino": "Ruleta", "reel": "Cinta", "gacha": "Gacha"}
+
+
+def build_history_view(guild: discord.Guild, store: gp.GachaponStore, user_id: int | None) -> discord.ui.LayoutView:
+    """Tus últimas tiradas (`user_id`) o lo último que ha salido a todo el mundo (None)."""
+    rows = store.history(guild.id, user_id, 12)
+    box = discord.ui.Container(accent_color=BLURPLE)
+    if user_id is None:
+        box.add_item(discord.ui.TextDisplay("## 📜 Últimos resultados\n-# Lo último que ha salido en la ruleta, la cinta y el gacha."))
+    else:
+        box.add_item(discord.ui.TextDisplay("## 📜 Tu historial\n-# Tus últimas tiradas en la ruleta, la cinta y el gacha."))
+    _gap(box, line=True, large=True)
+    if not rows:
+        box.add_item(discord.ui.TextDisplay("Todavía no hay nada."))
+    lines = []
+    for row in rows:
+        who = "" if user_id is not None else f"<@{row['user_id']}> · "
+        lines.append(f"{GAME_ICONS.get(row['game'], '·')} **{_clip(row['text'], 80)}**\n-# {who}{GAME_NAMES.get(row['game'], '')} · <t:{row['at']}:R>")
+    if lines:
+        box.add_item(discord.ui.TextDisplay("\n".join(lines)))
+    view = discord.ui.LayoutView(timeout=None)
+    view.add_item(box)
+    return view
 
 
 # ---------------------------------------------------------------------------
@@ -1434,7 +1542,7 @@ def build_rules_view(cfg: dict[str, Any]) -> discord.ui.LayoutView:
     slots = len(gp.CASINO_WHEEL)
     reds = len(gp.CASINO_RED)
     box.add_item(discord.ui.TextDisplay(
-        f"### 🎰 Ruleta\n-# Apuestas de {gp.CASINO_BETS[0]} a {gp.CASINO_BETS[-1]}p\n"
+        f"### 🎰 Ruleta\n-# Apuestas de 1 a {gp.CASINO_MAX_BET}p, la cantidad que quieras\n"
         f"🔴 Rojo o ⚫ negro · paga **×2** · sale el {_pct(reds / slots)}\n"
         f"🟢 Verde · paga **×{gp.CASINO_GREEN_MULT}** · sale el {_pct(1 / slots)}"
     ))

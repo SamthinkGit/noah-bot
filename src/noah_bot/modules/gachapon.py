@@ -38,6 +38,8 @@ BET_REVIEW_SECONDS = 3600  # tras resolver, 1 h para reportar antes de pagar
 MAX_BET_OPTIONS = 4
 MAX_INVENTORY = 60
 MAX_WINNERS = 20
+MAX_HISTORY = 200  # últimos resultados (ruleta, cinta y gacha) que se guardan por servidor
+MAX_BUY = 100  # tiradas que se pueden comprar de una vez
 MAX_BANNERS = 12  # banners por servidor que se mantienen al día
 MAX_RARITIES = 8
 MAX_REWARDS = 25  # límite de opciones de un desplegable de Discord
@@ -54,6 +56,7 @@ CASINO_WHEEL = (0, 32, 15, 19, 4, 21, 2, 25, 17, 34, 6, 27, 13, 36, 11, 30, 8, 2
 CASINO_RED = frozenset({1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36})
 CASINO_BETS = (5, 10, 25, 50, 100, 250)
 CASINO_GREEN_MULT = 36
+CASINO_MAX_BET = 1000
 
 
 def casino_color(number: int) -> str:
@@ -473,9 +476,8 @@ def is_rare(cfg: dict[str, Any], rarity_id: str) -> bool:
 def pack_price(kind: str, amount: int, cfg: dict[str, Any]) -> int:
     if kind == "r":
         return amount * cfg["spin_price"]
-    if amount == PACK_SIZE:
-        return PACK_PRICE
-    return amount * PULL_PRICE
+    # En el gacha, cada bloque de 12 va a precio de oferta y el resto, sueltas.
+    return (amount // PACK_SIZE) * PACK_PRICE + (amount % PACK_SIZE) * PULL_PRICE
 
 
 def bet_pools(bet: dict[str, Any]) -> list[int]:
@@ -545,6 +547,7 @@ class GachaponStore:
         guild.setdefault("next_bet", 1)
         guild.setdefault("winners", [])
         guild.setdefault("banners", [])
+        guild.setdefault("history", [])
         return guild
 
     def _user(self, guild_id: int, user_id: int) -> dict[str, Any]:
@@ -750,6 +753,8 @@ class GachaponStore:
 
     def buy(self, guild_id: int, user_id: int, kind: str, amount: int) -> str | None:
         """Compra tiradas de ruleta (`r`) o de gacha (`g`)."""
+        if kind not in ("r", "g") or not 1 <= amount <= MAX_BUY:
+            return f"Puedes comprar de 1 a {MAX_BUY} tiradas de una vez."
         with self._lock:
             cfg = self._guild(guild_id)["config"]
             price = pack_price(kind, amount, cfg)
@@ -856,6 +861,8 @@ class GachaponStore:
                 return {"error": "Esa apuesta no existe."}
             if amount <= 0:
                 return {"error": "La apuesta tiene que ser mayor que 0."}
+            if amount > CASINO_MAX_BET:
+                return {"error": f"Como mucho se pueden apostar {CASINO_MAX_BET}p por tirada."}
             user = self._user(guild_id, user_id)
             if user["coins"] < amount:
                 return {"error": f"No tienes {amount}p. Tienes {user['coins']}p."}
@@ -915,6 +922,24 @@ class GachaponStore:
                 self._add_inventory(user, result["name"], result["rarity"])
             self._save()
             return {**result, "pity": user["pity"], "config": copy.deepcopy(cfg)}
+
+    # -- historial -----------------------------------------------------------
+
+    def add_history(self, guild_id: int, user_id: int, game: str, text: str) -> None:
+        """Apunta un resultado. `game` es «casino», «reel» o «gacha»."""
+        with self._lock:
+            history = self._guild(guild_id)["history"]
+            history.insert(0, {"user_id": user_id, "game": game, "text": text, "at": int(time.time())})
+            del history[MAX_HISTORY:]
+            self._save()
+
+    def history(self, guild_id: int, user_id: int | None = None, limit: int = 12) -> list[dict[str, Any]]:
+        """Lo último que ha salido, de todo el mundo o de una persona."""
+        with self._lock:
+            rows = self._guild(guild_id)["history"]
+            if user_id is not None:
+                rows = [row for row in rows if row["user_id"] == user_id]
+            return copy.deepcopy(rows[:limit])
 
     def winners(self, guild_id: int) -> list[dict[str, Any]]:
         with self._lock:
