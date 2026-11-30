@@ -1,0 +1,1051 @@
+"""Animaciones del gachapon con el estilo del banner: noche casi negra con niebla que se
+mueve, luz de luna fría, la cinta azul como único acento, cristales iridiscentes que
+flotan y bandas negras de cine.
+
+- `render_roulette`: la cinta. Cada casilla que pasa suelta una chispa en el marcador; al
+  frenar, el halo se carga, los lados se apagan y la cámara se acerca.
+- `render_star`: el gacha. Un hilo de luz enciende un orbe; cada subida de rareza suma
+  cristales que orbitan (la racha se ve sin texto) y antes de estallar se cierran las bandas.
+- `render_casino`: la ruleta, vista desde arriba. La bola es una luz con estela; cada
+  casilla que pisa se enciende un instante y la cámara se acerca hasta que para.
+- `render_coin`: la moneda del doble o nada. Sale de la repisa, se queda casi quieta en lo
+  alto y cae de golpe.
+- `render_*_still`: la imagen de reposo de cada juego.
+
+Todo se compone en float (numpy): fondo + capa de luz con resplandor («bloom»), y al final
+se pasa a GIF. Los GIF no tienen bucle: Discord los reproduce una vez y se quedan en el
+último fotograma; después el bot los cambia por el PNG final para que no se repitan al
+recargar el canal. Es CPU: se llama con `asyncio.to_thread`.
+"""
+
+from __future__ import annotations
+
+import io
+import math
+import random
+from dataclasses import dataclass, field
+from functools import lru_cache
+from typing import Any
+
+import numpy as np
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageStat
+
+from noah_bot.modules import gachapon_art as art
+from noah_bot.modules.gachapon import (
+    CASINO_WHEEL,
+    DEST_ID,
+    casino_color,
+    hex_to_rgb,
+    is_rare,
+    levels,
+    rarity,
+    rarity_level,
+    roulette_label,
+    roulette_name,
+)
+
+W, H = art.W, art.H
+FRAME_MS = 70  # ~14 fps; los GIF solo admiten múltiplos de 10 ms
+HOLD_MS = 2200  # el último fotograma se queda quieto
+MIST_STEP_MS = FRAME_MS * 3  # la niebla avanza cada 3 fotogramas: apenas se nota y el GIF pesa menos
+GIF_COLORS = 255  # uno libre; con menos, los halos se ven a anillos (no hay tramado)
+INK = np.array([8, 9, 13], dtype=np.float32)
+INK2 = np.array([20, 21, 29], dtype=np.float32)
+MIST = np.array([70, 73, 88], dtype=np.float32)
+MOON = (236, 240, 250)
+RIBBON = (58, 92, 245)
+SHARD_COLORS = ((120, 232, 255), (156, 124, 255), (92, 140, 255), (236, 242, 255), (255, 156, 222))
+BAR = 22  # bandas de cine
+
+
+@dataclass(frozen=True, slots=True)
+class Animation:
+    gif: bytes
+    still: bytes  # PNG del último fotograma
+    duration_ms: int  # lo que tarda la animación (sin contar el final quieto)
+
+
+# ---------------------------------------------------------------------------
+# Fondo: degradado, estrellas, niebla y halo de luna
+
+
+def _value_noise(rng: np.random.Generator, w: int, h: int, cells_x: int, cells_y: int) -> np.ndarray:
+    grid = rng.random((cells_y + 1, cells_x + 1)).astype(np.float32)
+    img = Image.fromarray((grid * 255).astype(np.uint8), "L").resize((w, h), Image.Resampling.BICUBIC)
+    return np.asarray(img, dtype=np.float32) / 255
+
+
+@lru_cache(maxsize=4)
+def _mist_texture(seed: int) -> np.ndarray:
+    """Niebla en jirones, tres veces más ancha que la pantalla para poder desplazarla."""
+    w, h = W * 3, H
+    rng = np.random.default_rng(seed)
+    n = _value_noise(rng, w, h, 9, 3) * 0.5 + _value_noise(rng, w, h, 22, 7) * 0.3 + _value_noise(rng, w, h, 50, 16) * 0.2
+    n = np.clip((n - 0.42) / 0.4, 0, 1) ** 1.8
+    ramp = np.linspace(0.35, 1.0, h, dtype=np.float32)[:, None]  # más niebla abajo, como en el banner
+    return (n * ramp).astype(np.float32)
+
+
+@lru_cache(maxsize=4)
+def _sky(seed: int) -> np.ndarray:
+    """Degradado azulado con estrellas (lo que no se mueve)."""
+    y = np.linspace(0, 1, H, dtype=np.float32)[:, None, None]
+    x = np.linspace(0, 1, W, dtype=np.float32)[None, :, None]
+    img = INK + (INK2 - INK) * np.clip(0.55 * y + 0.25 * x, 0, 1)
+    rng = random.Random(seed)
+    stars = Image.new("L", (W, H), 0)
+    draw = ImageDraw.Draw(stars)
+    for _ in range(220):
+        sx, sy = rng.random() * W, rng.random() * H
+        size = 0.5 + rng.random() * 1.1
+        draw.ellipse((sx, sy, sx + size, sy + size), fill=int(50 + rng.random() ** 2 * 205))
+    img = img + (np.asarray(stars, dtype=np.float32) / 255)[:, :, None] * np.array([190, 196, 214], dtype=np.float32)
+    return img.astype(np.float32)
+
+
+@lru_cache(maxsize=64)
+def _radial(radius: int) -> np.ndarray:
+    """Disco de luz suave (1 en el centro, 0 en el borde) de diámetro 2·radius."""
+    d = radius * 2
+    yy, xx = np.mgrid[0:d, 0:d].astype(np.float32)
+    r = np.sqrt((xx - radius + 0.5) ** 2 + (yy - radius + 0.5) ** 2) / radius
+    return np.clip(1 - r, 0, 1) ** 2.2
+
+
+def add_glow(canvas: np.ndarray, cx: float, cy: float, radius: float, rgb, k: float) -> None:
+    if k <= 0.01 or radius < 2:
+        return
+    radius = int(radius)
+    disc = _radial(radius)
+    x0, y0 = int(cx) - radius, int(cy) - radius
+    xa, ya = max(0, x0), max(0, y0)
+    xb, yb = min(W, x0 + 2 * radius), min(H, y0 + 2 * radius)
+    if xa >= xb or ya >= yb:
+        return
+    canvas[ya:yb, xa:xb] += disc[ya - y0 : yb - y0, xa - x0 : xb - x0, None] * (np.array(rgb, dtype=np.float32) * k)
+
+
+def background(t_ms: float, *, seed: int = 3, mist_speed: float = 0.012, mist_k: float = 1.0,
+               halo: tuple[float, float, float, float] | None = None) -> np.ndarray:
+    img = _sky(seed).copy()
+    tex = _mist_texture(seed)
+    off = int((t_ms // MIST_STEP_MS) * MIST_STEP_MS * mist_speed) % (tex.shape[1] - W)
+    img += tex[:, off : off + W, None] * (MIST * mist_k)
+    if halo:
+        hx, hy, hr, hk = halo
+        add_glow(img, hx, hy, hr, MOON, hk)
+    return img
+
+
+def under(bg: np.ndarray, layer: Image.Image) -> np.ndarray:
+    """Pega una capa RGBA (casillas, rueda, repisa…) sobre el fondo, debajo de la luz."""
+    img = Image.fromarray(np.clip(bg, 0, 255).astype(np.uint8), "RGB")
+    img.paste(layer, (0, 0), layer)
+    return np.asarray(img, dtype=np.float32)
+
+
+# ---------------------------------------------------------------------------
+# Capa de luz: se dibuja con PIL y se suma con resplandor
+
+
+class Light:
+    def __init__(self) -> None:
+        self.img = Image.new("RGB", (W, H), (0, 0, 0))
+        self.draw = ImageDraw.Draw(self.img)
+
+    def array(self, bloom: float = 1.0) -> np.ndarray:
+        base = np.asarray(self.img, dtype=np.float32)
+        if bloom <= 0:
+            return base
+        small = np.asarray(self.img.filter(ImageFilter.GaussianBlur(3)), dtype=np.float32)
+        wide = self.img.resize((W // 4, H // 4), Image.Resampling.BILINEAR).filter(ImageFilter.GaussianBlur(4))
+        big = np.asarray(wide.resize((W, H), Image.Resampling.BILINEAR), dtype=np.float32)
+        return base + (small * 0.9 + big * 1.6) * bloom
+
+
+def scale(rgb, k: float) -> tuple[int, int, int]:
+    k = max(0.0, k)
+    return (min(255, int(rgb[0] * k)), min(255, int(rgb[1] * k)), min(255, int(rgb[2] * k)))
+
+
+def mix(a, b, t: float) -> tuple[int, int, int]:
+    return (int(a[0] + (b[0] - a[0]) * t), int(a[1] + (b[1] - a[1]) * t), int(a[2] + (b[2] - a[2]) * t))
+
+
+def wisp(light: Light, points: list[tuple[float, float]], rgb=MOON, k: float = 1.0, width: float = 2.0) -> None:
+    """Hilo de luz que se afina hacia la cola (el primer punto es la cola)."""
+    n = len(points)
+    for i in range(1, n):
+        q = i / (n - 1)
+        light.draw.line((*points[i - 1], *points[i]), fill=scale(rgb, k * q), width=max(1, int(round(width * (0.3 + 0.7 * q)))))
+
+
+@dataclass(slots=True)
+class Shard:
+    """Cristal iridiscente: un paralelogramo fino que brilla y se apaga al girar."""
+
+    x: float
+    y: float
+    vx: float
+    vy: float
+    size: float
+    rot: float
+    spin: float
+    rgb: tuple[int, int, int]
+    life: float = 1.0
+    decay: float = 0.5
+    drag: float = 0.35
+    gravity: float = 0.0
+
+    def step(self, dt: float) -> bool:
+        k = self.drag**dt
+        self.vx *= k
+        self.vy = self.vy * k + self.gravity * dt
+        self.x += self.vx * dt
+        self.y += self.vy * dt
+        self.rot += self.spin * dt
+        self.life -= self.decay * dt
+        return self.life > 0
+
+    def draw(self, light: Light, k: float = 1.0) -> None:
+        shine = 0.35 + 0.65 * abs(math.cos(self.rot * 1.7))
+        a, s = self.rot, self.size
+        dx, dy = math.cos(a) * s, math.sin(a) * s
+        px, py = -math.sin(a) * s * 0.28, math.cos(a) * s * 0.28
+        points = [(self.x - dx - px, self.y - dy - py), (self.x + dx * 0.6 - px, self.y + dy * 0.6 - py),
+                  (self.x + dx + px, self.y + dy + py), (self.x - dx * 0.6 + px, self.y - dy * 0.6 + py)]
+        light.draw.polygon(points, fill=scale(self.rgb, min(1.0, self.life * 1.4) * shine * k))
+
+
+def burst(rng: random.Random, x: float, y: float, n: int, speed: float, colors=SHARD_COLORS, size=(2.0, 5.0),
+          decay=(0.45, 0.9), gravity: float = 18.0) -> list[Shard]:
+    out = []
+    for _ in range(n):
+        a = rng.random() * math.tau
+        v = speed * (0.25 + rng.random() * 0.75)
+        out.append(Shard(x, y, math.cos(a) * v, math.sin(a) * v, rng.uniform(*size), rng.random() * math.tau,
+                         rng.uniform(-6, 6), rng.choice(colors), 1.0, rng.uniform(*decay), 0.3, gravity))
+    return out
+
+
+def drifting(rng: random.Random, n: int) -> list[Shard]:
+    """Cristales sueltos que flotan por la escena (ambiente)."""
+    return [Shard(rng.random() * W, rng.random() * H, rng.uniform(-8, 8), rng.uniform(-14, -3), rng.uniform(1.5, 3.4),
+                  rng.random() * math.tau, rng.uniform(-2, 2), rng.choice(SHARD_COLORS), 1.0, 0.0, 1.0, 0.0) for _ in range(n)]
+
+
+def drift(shards: list[Shard], light: Light, dt: float, k: float, bottom: float = H) -> None:
+    for shard in shards:
+        shard.step(dt)
+        shard.x %= W
+        shard.y %= bottom
+        shard.draw(light, k)
+
+
+def fly(shards: list[Shard], light: Light, dt: float) -> None:
+    """Mueve y dibuja los cristales de una explosión; quita los que se apagan."""
+    for shard in shards[:]:
+        if not shard.step(dt):
+            shards.remove(shard)
+            continue
+        shard.draw(light)
+
+
+# ---------------------------------------------------------------------------
+# Composición y GIF
+
+
+@lru_cache(maxsize=32)
+def _vignette(k: float) -> np.ndarray:
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    r = np.sqrt(((xx - W / 2) / (W / 2)) ** 2 + ((yy - H / 2) / (H / 2)) ** 2) / math.sqrt(2)
+    return np.clip(1 - k * r**1.6 * 1.4, 0, 1)
+
+
+def compose(bg: np.ndarray, light: Light | None = None, *, bloom: float = 1.0, flash: float = 0.0, flash_rgb=MOON,
+            bars: float = 1.0, vignette: float = 0.0, layers: list[tuple[Image.Image, tuple[int, int]]] | None = None,
+            zoom: float = 1.0, focus: tuple[float, float] | None = None) -> Image.Image:
+    img = bg
+    if light is not None:
+        img = img + light.array(bloom)
+    if flash > 0.01:
+        img = img + np.array(flash_rgb, dtype=np.float32) * flash
+    if vignette > 0.01:
+        img = img * _vignette(round(vignette, 2))[:, :, None]
+    out = Image.fromarray(np.clip(img, 0, 255).astype(np.uint8), "RGB")
+    for layer, pos in layers or []:
+        out.paste(layer, pos, layer)
+    if zoom > 1.001:
+        zx, zy = focus or (W / 2, H / 2)
+        cw, ch = W / zoom, H / zoom
+        x0 = min(max(0.0, zx - cw / 2), W - cw)
+        y0 = min(max(0.0, zy - ch / 2), H - ch)
+        out = out.resize((W, H), Image.Resampling.BICUBIC, box=(x0, y0, x0 + cw, y0 + ch))
+    if bars > 0:
+        h = int(BAR * bars)
+        draw = ImageDraw.Draw(out)
+        draw.rectangle((0, 0, W, h), fill=(0, 0, 0))
+        draw.rectangle((0, H - h, W, H), fill=(0, 0, 0))
+    return out
+
+
+def ease_out(u: float, p: float = 3) -> float:
+    u = max(0.0, min(1.0, u))
+    return 1 - (1 - u) ** p
+
+
+def back(u: float) -> float:
+    """Llega un poco más allá y vuelve (para las cosas que aparecen)."""
+    u = max(0.0, min(1.0, u))
+    return 1 + 2.70158 * (u - 1) ** 3 + 1.70158 * (u - 1) ** 2
+
+
+def _gif(frames: list[Image.Image], durations: list[int], accents=()) -> bytes:
+    """Una paleta para todo el GIF, sacada de fotogramas repartidos y de una franja con los
+    colores de acento (cristales, cinta, rareza) para que no se pierdan. Sin tramado: pesa
+    la mitad y con tanta niebla no se notan los escalones."""
+    # Además de fotogramas repartidos, los más brillantes (destellos, estallidos): si no,
+    # se quedan sin tonos y se ven a escalones.
+    brightness = [sum(ImageStat.Stat(frame.resize((48, 30))).mean) for frame in frames]
+    brightest = sorted(range(len(frames)), key=brightness.__getitem__)[-5:]
+    picks = frames[:: max(1, len(frames) // 20)] + [frames[i] for i in brightest] + frames[-6:]
+    cols = 5
+    rows = math.ceil(len(picks) / cols)
+    tw, th = W // 2, H // 2
+    colors = [*SHARD_COLORS, RIBBON, MOON, *accents]
+    mosaic = Image.new("RGB", (tw * cols, th * rows + th * 2))
+    for i, frame in enumerate(picks):
+        mosaic.paste(frame.resize((tw, th), Image.Resampling.BILINEAR), ((i % cols) * tw, (i // cols) * th))
+    draw = ImageDraw.Draw(mosaic)
+    cell = (tw * cols) / (len(colors) * 6)
+    for ci, rgb in enumerate(colors):
+        for li, k in enumerate((0.25, 0.4, 0.55, 0.7, 0.85, 1.0)):
+            x0 = (ci * 6 + li) * cell
+            draw.rectangle((x0, th * rows, x0 + cell, th * rows + th * 2), fill=scale(rgb, k))
+    palette = mosaic.quantize(colors=GIF_COLORS, method=Image.Quantize.MEDIANCUT)
+    paletted = [frame.quantize(palette=palette, dither=Image.Dither.NONE) for frame in frames]
+    buffer = io.BytesIO()
+    # Sin `loop`: el GIF se reproduce una vez y se queda en el último fotograma.
+    paletted[0].save(buffer, format="GIF", save_all=True, append_images=paletted[1:], duration=durations, disposal=1)
+    return buffer.getvalue()
+
+
+@dataclass
+class _Film:
+    frames: list[Image.Image] = field(default_factory=list)
+
+    def add(self, frame: Image.Image) -> None:
+        self.frames.append(frame)
+
+    def finish(self, accents=()) -> Animation:
+        durations = [FRAME_MS] * len(self.frames)
+        played = sum(durations)
+        durations[-1] += HOLD_MS
+        return Animation(_gif(self.frames, durations, accents), art._png(self.frames[-1]), played)
+
+
+def _shake(frame: Image.Image, rng: random.Random, amount: float) -> Image.Image:
+    if amount <= 0.5:
+        return frame
+    return ImageChops.offset(frame, int((rng.random() - 0.5) * amount), int((rng.random() - 0.5) * amount))
+
+
+# ---------------------------------------------------------------------------
+# Cinta
+
+
+TW, TH, STEP = art.TW, art.TH, art.STEP
+REEL_CY = H / 2 - 4
+REEL_SPIN_MS = 6800
+REEL_RESULT_MS = 1750
+
+
+def _reel_keys(cfg: dict[str, Any], reward: dict[str, Any], rng: random.Random):
+    """Casillas de la cinta. A veces pone un premio raro justo al lado del que sale
+    (casi te toca) y otro un poco antes, para que se vea pasar."""
+    count, target = 56, 46
+    keys = [art._visual_pick(cfg, rng) for _ in range(count)]
+    keys[target] = reward
+    others = [r for r in cfg["roulette"] if r["id"] != reward["id"]]
+    rare = sorted(others, key=lambda r: (-rarity_level(cfg, r["rarity"]), float(r["weight"])))[:2]
+    side = 0
+    if rare and not is_rare(cfg, reward["rarity"]) and rng.random() < 0.72:
+        side = rng.choice((-1, 1))
+        keys[target + side] = rng.choice(rare)
+    if rare and rng.random() < 0.6:
+        keys[target - 3 - rng.randrange(3)] = rare[0]
+    jitter = side * (TW / 2 - 3 - rng.random() * 5) if side else (rng.random() - 0.5) * (TW - 26)
+    final_x = target * STEP + TW / 2 + jitter - W / 2
+    return keys, target, side, final_x
+
+
+def _reel_tiles(cfg: dict[str, Any], keys: list[dict[str, Any]], x: float, *, speed: float = 0.0, win: int | None = None,
+                near: int | None = None, win_scale: float = 1.0, spot: float = 0.0, near_k: float = 0.0) -> Image.Image:
+    """Capa RGBA con las casillas. Las de los lados se apagan; `spot` las apaga más (foco)."""
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    blur = max(0.0, min(1.0, (speed - 700) / 2200))
+    y0 = REEL_CY - TH / 2 - 16
+    first = max(0, int(x // STEP) - 1)
+    last = min(len(keys) - 1, first + W // STEP + 3)
+    win_tile = None
+    for i in range(first, last + 1):
+        tx = i * STEP - x - 16
+        d = abs(tx + 16 + TW / 2 - W / 2) / (W / 2)
+        alpha = max(0.12, 1 - d * (0.55 + spot * 0.4) - blur * 0.25)
+        if win is not None:
+            if i == win:
+                win_tile = tx
+                continue
+            alpha = 0.18 + (near_k * 0.5 if i == near else 0)
+        if blur > 0.05:
+            for offset, k in ((speed * 0.012, 0.22), (speed * 0.006, 0.32)):
+                layer.alpha_composite(art._tile_for(cfg, keys[i], k * blur * alpha), (int(tx + offset), int(y0)))
+        layer.alpha_composite(art._tile_for(cfg, keys[i], alpha), (int(tx), int(y0)))
+    if win_tile is not None:
+        tile = art._tile_for(cfg, keys[win], 1.0, lit=True)
+        if win_scale != 1:
+            tile = tile.resize((int(tile.width * win_scale), int(tile.height * win_scale)), Image.Resampling.BILINEAR)
+        cx = win_tile + 16 + TW / 2
+        layer.alpha_composite(tile, (int(cx - tile.width / 2), int(REEL_CY - tile.height / 2)))
+    return layer
+
+
+def _reel_marker(light: Light, k: float) -> None:
+    """Marcador de luz con dos puntas azules; `k` lo hace brillar al pasar cada casilla."""
+    top, bottom = REEL_CY - TH / 2 - 18, REEL_CY + TH / 2 + 18
+    light.draw.line((W / 2, top, W / 2, bottom), fill=scale(MOON, 0.55 + 0.45 * k), width=2)
+    for y, d in ((top, 1), (bottom, -1)):
+        light.draw.polygon([(W / 2 - 6, y - 3 * d), (W / 2 + 6, y - 3 * d), (W / 2, y + 6 * d)], fill=scale(RIBBON, 1.2))
+
+
+def _reel_result(cfg: dict[str, Any], reward: dict[str, Any]) -> tuple[str, str]:
+    rar_name = rarity(cfg, reward["rarity"])["name"]
+    if reward["kind"] == "item":
+        return str(reward.get("name", "Premio"))[:28], rar_name
+    big = f"+{roulette_label(cfg, reward)}" if reward["kind"] == "coins" else roulette_label(cfg, reward)
+    return big, f"{roulette_name(cfg, reward)} · {rar_name}"
+
+
+def render_roulette(cfg: dict[str, Any], reward: dict[str, Any], seed: int | None = None) -> Animation:
+    rng = random.Random(seed)
+    keys, target, side, final_x = _reel_keys(cfg, reward, rng)
+    rgb = hex_to_rgb(rarity(cfg, reward["rarity"])["color"])
+    film = _Film()
+    ambient = drifting(rng, 10)
+    sparks: list[Shard] = []  # chispas del marcador al pasar cada casilla
+    gather: list[Shard] = []  # al final, cristales que se acercan al marcador
+    last_cell = None
+    tick = 0.0
+    dt = FRAME_MS / 1000
+    for now in range(0, REEL_SPIN_MS + 1, FRAME_MS):
+        u = now / REEL_SPIN_MS
+        x = final_x * (1 - (1 - u) ** 4)
+        speed = final_x * 4 * (1 - u) ** 3 / REEL_SPIN_MS * 1000
+        slow = max(0.0, min(1.0, (u - 0.55) / 0.45))  # 0 rápido → 1 parado
+        cell = int((x + W / 2) // STEP)
+        if last_cell is not None and cell != last_cell:
+            tick = 1.0
+            for _ in range(1 if speed > 1500 else 3):
+                y = REEL_CY + rng.choice((-1, 1)) * (TH / 2 + 18)
+                sparks.append(Shard(W / 2, y, rng.uniform(-70, 70), rng.uniform(-60, 60), rng.uniform(1.6, 3), rng.random() * 6,
+                                    rng.uniform(-8, 8), rng.choice(SHARD_COLORS), 1.0, 2.2, 0.2))
+        last_cell = cell
+        if u > 0.78 and rng.random() < 0.8:
+            a = rng.random() * math.tau
+            r = rng.uniform(140, 220)
+            sx, sy = W / 2 + math.cos(a) * r, REEL_CY + math.sin(a) * r * 0.6
+            gather.append(Shard(sx, sy, (W / 2 - sx) * 1.1, (REEL_CY - sy) * 1.1, rng.uniform(1.6, 3.2), rng.random() * 6,
+                                rng.uniform(-6, 6), rng.choice(SHARD_COLORS), 1.0, 0.9, 1.0))
+        # El halo y la cámara cambian despacio: van a la mitad de fotogramas (el GIF pesa menos).
+        hu = (now - now % (2 * FRAME_MS)) / REEL_SPIN_MS
+        held_slow = max(0.0, min(1.0, (hu - 0.55) / 0.45))
+        bg = background(now, halo=(W / 2, REEL_CY - 30, 150 + 40 * held_slow, 0.14 + 0.38 * held_slow * held_slow))
+        bg = under(bg, _reel_tiles(cfg, keys, x, speed=speed, spot=slow))
+        light = Light()
+        _reel_marker(light, tick)
+        drift(ambient, light, dt, 0.55)
+        fly(sparks, light, dt)
+        fly(gather, light, dt)
+        tick = max(0.0, tick - dt * 5)
+        zoom = 1 + 0.07 * ease_out(max(0.0, (hu - 0.7) / 0.3), 2)
+        film.add(compose(bg, light, zoom=zoom, focus=(W / 2, REEL_CY)))
+
+    big, small = _reel_result(cfg, reward)
+    pop = burst(rng, W / 2, REEL_CY, 70 if is_rare(cfg, reward["rarity"]) else 40, 320, colors=(rgb, rgb, *SHARD_COLORS), gravity=60)
+    flash = 0.55
+    for t in range(FRAME_MS, REEL_RESULT_MS + 1, FRAME_MS):
+        held_t = t - t % (2 * FRAME_MS)
+        bg = background(REEL_SPIN_MS + t, halo=(W / 2, REEL_CY - 30, 190, 0.52 - 0.2 * min(1.0, held_t / 900)))
+        bg = under(bg, _reel_tiles(cfg, keys, final_x, win=target, near=target + side if side else None,
+                                   win_scale=1 + 0.1 * back(t / 420), near_k=max(0.0, 1 - t / 500)))
+        light = Light()
+        drift(ambient, light, dt, 0.55)
+        fly(pop, light, dt)
+        frame = compose(bg, light, flash=flash, flash_rgb=mix(rgb, MOON, 0.5), zoom=1.07 - 0.07 * ease_out(held_t / 700), focus=(W / 2, REEL_CY))
+        art._pill(frame, rgb, big, small, max(0.0, (t - 300) / 360))
+        flash *= 0.55
+        film.add(frame)
+    return film.finish([hex_to_rgb(level["color"]) for level in levels(cfg)])
+
+
+def render_roulette_still(cfg: dict[str, Any]) -> bytes:
+    rewards = sorted(cfg["roulette"], key=lambda r: rarity_level(cfg, r["rarity"]))
+    keys = [rewards[(i * 3 + 1) % len(rewards)] for i in range(9)]
+    bg = background(0, halo=(W / 2, REEL_CY - 30, 150, 0.14))
+    bg = under(bg, _reel_tiles(cfg, keys, 4 * STEP + TW / 2 - W / 2))
+    light = Light()
+    _reel_marker(light, 0.0)
+    drift(drifting(random.Random(1), 10), light, 0.0, 0.55)
+    return art._png(compose(bg, light))
+
+
+# ---------------------------------------------------------------------------
+# Gacha
+
+
+CX, CY = W / 2, H / 2
+
+
+def _star_timeline(cfg: dict[str, Any], result: dict[str, Any], rng: random.Random):
+    """Entrada, una espera por cada subida de rareza (la última más larga), a veces una
+    falsa alarma que se apaga, el estallido y la tarjeta."""
+    target = rarity_level(cfg, result["rarity"])
+    top = result["rarity"] == DEST_ID
+    t_comet, t_arrive = 420, 1500
+    t = t_arrive + 400
+    ups: list[tuple[int, int, int]] = []  # (empieza a cargar, sube, nivel)
+    for level in range(1, target + 1):
+        hold = 1250 if level == target else 640
+        ups.append((t, t + hold, level))
+        t += hold + 280
+    fizz: tuple[int, int] | None = None
+    if not top and rng.random() < 0.55:
+        fizz = (t, t + 1000)
+        t += 1250
+    t_burst = t + 200
+    return target, top, t_comet, t_arrive, ups, fizz, t_burst, t_burst + 360, t_burst + (1500 if top else 1000)
+
+
+def _place(card: Image.Image, scale_k: float, alpha: float) -> tuple[Image.Image, tuple[int, int]] | None:
+    if scale_k <= 0.05 or alpha <= 0.02:
+        return None
+    piece = card.resize((max(1, int(card.width * scale_k)), max(1, int(card.height * scale_k))), Image.Resampling.BILINEAR)
+    if alpha < 1:
+        piece.putalpha(piece.getchannel("A").point(lambda v: int(v * alpha)))
+    return piece, (int(CX - piece.width / 2), int(CY - piece.height / 2))
+
+
+def render_star(cfg: dict[str, Any], result: dict[str, Any], seed: int | None = None) -> Animation:
+    rng = random.Random(seed)
+    colors = [hex_to_rgb(level["color"]) for level in levels(cfg)]
+    target, top, t_comet, t_arrive, ups, fizz, t_burst, t_reveal, t_end = _star_timeline(cfg, result, rng)
+    rar = rarity(cfg, result["rarity"])
+    card = art._card(colors[target], result["name"], rar["name"], int(rar["stars"]), top)
+    film = _Film()
+    ambient = drifting(rng, 12)
+    orbit: list[list[float]] = []  # ángulo, radio, velocidad, nivel
+    spirals: list[list[float]] = []  # ángulo, radio, fuerza
+    rings: list[tuple[int, tuple[int, int, int]]] = []
+    particles: list[Shard] = []
+    streaks: list[tuple[float, float]] = []  # ángulo, largo
+    trail: list[tuple[float, float]] = []
+    level, flash, flash_rgb, dim, mist_pulse = 0, 0.0, MOON, 1.0, 0.0
+    done: set[int] = set()
+    fizzed = burst_done = False
+    dt = FRAME_MS / 1000
+    for now in range(0, t_end + 1, FRAME_MS):
+        for _start, at, lvl in ups:
+            if lvl not in done and now >= at:
+                done.add(lvl)
+                level = lvl
+                flash, flash_rgb = 0.35, colors[lvl]
+                rings.append((now, colors[lvl]))
+                mist_pulse = 1.0
+                for _ in range(6):  # la racha: seis cristales más girando por cada subida
+                    orbit.append([rng.random() * math.tau, 34 + lvl * 7 + rng.uniform(-4, 4), rng.uniform(1.6, 2.6), lvl])
+                particles += burst(rng, CX, CY, 18 + lvl * 6, 220, colors=(colors[lvl], colors[lvl], *SHARD_COLORS[:2]))
+        if fizz and not fizzed and now >= fizz[1]:
+            fizzed, dim = True, 0.6
+            for o in orbit:  # falsa alarma: la mitad de los cristales caen apagados
+                particles.append(Shard(CX + math.cos(o[0]) * o[1], CY + math.sin(o[0]) * o[1], math.cos(o[0]) * 20, 10, 2.4, o[0], 2,
+                                       (120, 124, 136), 1.0, 0.7, 0.5, 120))
+            orbit = orbit[: len(orbit) // 2]
+        if not burst_done and now >= t_burst:
+            burst_done = True
+            flash, flash_rgb = 0.75, colors[target]
+            rings.append((now, colors[target]))
+            rings.append((now + 120, MOON))
+            particles += burst(rng, CX, CY, 150 if top else 90, 520 if top else 360, colors=(colors[target], colors[target], *SHARD_COLORS), gravity=50)
+            streaks = [(rng.random() * math.tau, rng.uniform(140, 320)) for _ in range(16 if top else 10)]
+            orbit = []
+        holding = any(s <= now < at for s, at, _ in ups) or (fizz is not None and fizz[0] <= now < fizz[1])
+        shake = 0.0
+        for s, at, lvl in ups:
+            if s <= now < at:
+                p = (now - s) / (at - s)
+                shake = max(shake, p * p * (5 if lvl == target else 3))
+        if fizz and fizz[0] <= now < fizz[1]:
+            p = (now - fizz[0]) / (fizz[1] - fizz[0])
+            shake = max(shake, p * p * 4)
+        color = colors[level]
+        tension = 0.0  # desde la última subida hasta el estallido: las bandas se cierran
+        if ups and ups[-1][0] <= now < t_burst:
+            tension = min(1.0, (now - ups[-1][0]) / max(1, t_burst - ups[-1][0]))
+
+        bg = background(now, mist_k=1.0 + 0.6 * mist_pulse, halo=(CX, CY, 170, (0.12 if now < t_arrive else 0.3) * dim))
+        mist_pulse = max(0.0, mist_pulse - dt * 1.6)
+        light = Light()
+        drift(ambient, light, dt, 0.5)
+
+        # Hilo de luz que entra, como la magia de la mano, y enciende el orbe.
+        if t_comet <= now < t_arrive + 140:
+            u = min(1.0, (now - t_comet) / (t_arrive - t_comet))
+            e = ease_out(u, 2.4)
+            p0, p1 = (-30, H * 0.25), (W * 0.3, H * 0.9)
+            x = (1 - e) ** 2 * p0[0] + 2 * (1 - e) * e * p1[0] + e * e * CX
+            y = (1 - e) ** 2 * p0[1] + 2 * (1 - e) * e * p1[1] + e * e * CY
+            trail.append((x + math.sin(now / 90) * 3, y))
+            del trail[:-22]
+            if len(trail) > 2:
+                wisp(light, trail, MOON, 1.0, 3)
+            add_glow(bg, x, y, 30, MOON, 0.9)
+            if u >= 1 and not rings:
+                rings.append((now, MOON))
+                flash, flash_rgb = 0.25, MOON
+
+        # Humo que entra en espiral al orbe mientras carga.
+        if (holding or (t_arrive <= now < t_burst and rng.random() < 0.3)) and not burst_done:
+            for _ in range(2 if holding else 1):
+                spirals.append([rng.random() * math.tau, rng.uniform(120, 170), 1.0])
+        for sp in spirals[:]:
+            sp[1] -= (90 + (1 - sp[1] / 170) * 220) * dt
+            sp[0] += 2.6 * dt
+            sp[2] = min(1.0, sp[1] / 60)
+            if sp[1] < 18 or burst_done:
+                spirals.remove(sp)
+                continue
+            points = [(CX + math.cos(sp[0] - j * 0.09) * (sp[1] + j * 6), CY + math.sin(sp[0] - j * 0.09) * (sp[1] + j * 6) * 0.8) for j in range(10)]
+            wisp(light, points[::-1], mix(MOON, color, 0.5) if level else MOON, 0.6 * sp[2], 1.4)
+
+        # Orbe con sus cristales en órbita.
+        if now >= t_arrive and (not burst_done or now < t_burst + 380):
+            radius = 6 + 13 * back((now - t_arrive) / 380) + math.sin(now / 120) * 1.4 + shake * 0.5
+            alpha = 1.0
+            if burst_done:
+                k = (now - t_burst) / 380
+                radius *= 1 + k * 3
+                alpha = max(0.0, 1 - k)
+            ox = CX + (rng.random() - 0.5) * shake
+            oy = CY + (rng.random() - 0.5) * shake
+            add_glow(bg, ox, oy, radius * 5, color if level else MOON, 0.8 * dim * alpha)
+            add_glow(bg, ox, oy, radius * 1.8, MOON, 0.9 * dim * alpha)
+            core = radius * 0.42
+            light.draw.ellipse((ox - core, oy - core, ox + core, oy + core), fill=scale(MOON, dim * alpha))
+            spin = 1.0 + (2.4 if holding else 0) + tension * 3
+            for o in orbit:
+                o[0] += o[2] * spin * dt
+                Shard(ox + math.cos(o[0]) * o[1], oy + math.sin(o[0]) * o[1] * 0.55, 0, 0, 3.0, o[0] * 2, 0, colors[int(o[3])]).draw(light, dim)
+
+        for start, rgb in rings[:]:
+            if now < start:
+                continue
+            r = (now - start) * 0.4
+            a = 1 - r / 300
+            if a <= 0:
+                rings.remove((start, rgb))
+                continue
+            light.draw.ellipse((CX - r, CY - r * 0.75, CX + r, CY + r * 0.75), outline=scale(rgb, a * 0.9), width=max(1, int(3 * a)))
+
+        if burst_done:
+            k = max(0.0, 1 - (now - t_burst) / 700)
+            for a, length in streaks:
+                reach = length * (1.2 - k)
+                light.draw.line((CX + math.cos(a) * 20, CY + math.sin(a) * 20, CX + math.cos(a) * reach, CY + math.sin(a) * reach),
+                                fill=scale(mix(colors[target], MOON, 0.4), k), width=1)
+        fly(particles, light, dt)
+
+        layers = []
+        if now >= t_reveal:
+            appear = (now - t_reveal) / 520
+            placed = _place(card, 0.6 + 0.4 * back(appear), min(1.0, appear * 2.2))
+            if placed:
+                layers.append(placed)
+            bg = bg * (1 - 0.45 * min(1.0, (now - t_reveal) / 700))
+        bars = 1 + 0.7 * (tension if not burst_done else max(0.0, 1 - (now - t_burst) / 300))
+        frame = compose(bg, light, flash=flash, flash_rgb=flash_rgb, bars=bars, layers=layers)
+        flash = max(0.0, flash - dt * 2.2)
+        film.add(_shake(frame, rng, shake))
+    return film.finish(colors)
+
+
+def render_star_still(cfg: dict[str, Any]) -> bytes:
+    rgb = hex_to_rgb(cfg["banner_color"])
+    bg = background(0, halo=(CX, CY, 170, 0.3))
+    add_glow(bg, CX, CY, 100, rgb, 0.8)
+    add_glow(bg, CX, CY, 34, MOON, 0.9)
+    light = Light()
+    light.draw.ellipse((CX - 8, CY - 8, CX + 8, CY + 8), fill=MOON)
+    for j in range(6):
+        a = j * math.tau / 6 + 0.3
+        Shard(CX + math.cos(a) * 46, CY + math.sin(a) * 46 * 0.55, 0, 0, 3.0, a * 2, 0, rgb).draw(light)
+    drift(drifting(random.Random(11), 12), light, 0.0, 0.5)
+    frame = compose(bg, light)
+    art._text_center(ImageDraw.Draw(frame), W / 2, H - 50, "Pulsa Tirar", art._font(15), (200, 204, 214))
+    return art._png(frame)
+
+
+# ---------------------------------------------------------------------------
+# Ruleta de casino
+
+
+CASINO_STEP = 360 / len(CASINO_WHEEL)
+WHEEL_R = 128  # borde de la rueda
+POCKET_OUT, POCKET_IN = 112, 84  # anillo de casillas
+TRACK_R, REST_R = 119, 97  # donde corre la bola y donde se queda
+CASINO_SPIN_MS = 7000
+CASINO_RESULT_MS = 1600
+POCKET_RGB = {"red": (150, 26, 40), "black": (14, 15, 20), "green": (14, 118, 82)}
+POCKET_GLOW = {"red": (255, 70, 86), "black": (220, 226, 240), "green": (60, 230, 160)}
+POCKET_NAME = {"red": "Rojo", "black": "Negro", "green": "Verde"}
+SILVER = (178, 184, 200)
+
+
+def _pocket_angle(index: int) -> float:
+    """Ángulo (grados, sentido horario, 0 = derecha) del centro de una casilla con la rueda quieta."""
+    return -90 + index * CASINO_STEP
+
+
+@lru_cache(maxsize=1)
+def _wheel() -> Image.Image:
+    """La rueda en plata y noche, con la cinta azul alrededor del centro. Se dibuja al
+    doble y se reduce; luego se gira en cada fotograma."""
+    k = 2
+    size = (WHEEL_R * 2 + 8) * k
+    c = size / 2
+    wheel = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(wheel)
+
+    def ring(r: float, fill) -> None:
+        draw.ellipse((c - r * k, c - r * k, c + r * k, c + r * k), fill=fill)
+
+    ring(WHEEL_R, (54, 57, 70))
+    ring(WHEEL_R - 3, (20, 21, 28))
+    ring(POCKET_OUT + 3, SILVER)
+    box = (c - POCKET_OUT * k, c - POCKET_OUT * k, c + POCKET_OUT * k, c + POCKET_OUT * k)
+    for index, number in enumerate(CASINO_WHEEL):
+        a = _pocket_angle(index)
+        draw.pieslice(box, a - CASINO_STEP / 2, a + CASINO_STEP / 2, fill=POCKET_RGB[casino_color(number)])
+    for index in range(len(CASINO_WHEEL)):
+        a = math.radians(_pocket_angle(index) - CASINO_STEP / 2)
+        draw.line((c + math.cos(a) * POCKET_IN * k, c + math.sin(a) * POCKET_IN * k, c + math.cos(a) * POCKET_OUT * k, c + math.sin(a) * POCKET_OUT * k),
+                  fill=SILVER, width=k)
+    font = art._font(11 * k)
+    for index, number in enumerate(CASINO_WHEEL):
+        a = _pocket_angle(index)
+        label = Image.new("RGBA", (28 * k, 16 * k), (0, 0, 0, 0))
+        ImageDraw.Draw(label).text((14 * k, 8 * k), str(number), font=font, fill=MOON, anchor="mm")
+        label = label.rotate(-(a + 90), resample=Image.Resampling.BICUBIC, expand=True)
+        r = (POCKET_OUT - 9) * k
+        x, y = c + math.cos(math.radians(a)) * r, c + math.sin(math.radians(a)) * r
+        wheel.alpha_composite(label, (int(x - label.width / 2), int(y - label.height / 2)))
+    draw = ImageDraw.Draw(wheel)
+    ring(POCKET_IN, SILVER)
+    ring(POCKET_IN - 2, RIBBON)
+    ring(POCKET_IN - 5, (24, 25, 33))
+    ring(58, (16, 17, 23))
+    for spoke in range(4):
+        a = math.radians(spoke * 90 + 45)
+        draw.line((c, c, c + math.cos(a) * 52 * k, c + math.sin(a) * 52 * k), fill=SILVER, width=4 * k)
+    ring(13, (200, 206, 222))
+    ring(6, (250, 252, 255))
+    return wheel.resize((size // k, size // k), Image.Resampling.LANCZOS)
+
+
+@lru_cache(maxsize=1)
+def _ball() -> Image.Image:
+    img = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    draw.ellipse((2, 2, 13, 13), fill=(238, 242, 252, 255))
+    draw.ellipse((4.5, 3.5, 8, 7), fill=(255, 255, 255, 255))
+    return img
+
+
+def _pocket_mask(angle: float, r_out: float, r_in: float) -> Image.Image:
+    """Máscara de una casilla (en pantalla) con la rueda centrada."""
+    mask = Image.new("L", (W, H), 0)
+    draw = ImageDraw.Draw(mask)
+    draw.pieslice((W / 2 - r_out, H / 2 - r_out, W / 2 + r_out, H / 2 + r_out), angle - CASINO_STEP / 2, angle + CASINO_STEP / 2, fill=255)
+    draw.ellipse((W / 2 - r_in, H / 2 - r_in, W / 2 + r_in, H / 2 + r_in), fill=0)
+    return mask
+
+
+def _ball_at(u: float, index: int, start: float, wheel_turns: float, ball_turns: float) -> tuple[float, float, float, float]:
+    """Rueda y bola en el instante `u` (0→1): la rueda gira a un lado y la bola al otro;
+    al final la bola cae al anillo, rebota entre casillas vecinas y se queda en la suya."""
+    settle = 0.86
+    wheel_deg = start - wheel_turns * 360 * (1 - (1 - u) ** 2)
+    k = min(1.0, u / settle)
+    rel = ball_turns * 360 * (1 - k) ** 2.6
+    drop = max(0.0, min(1.0, (u - 0.6) / 0.28))
+    radius = TRACK_R + (REST_R - TRACK_R) * (drop * drop * (3 - 2 * drop))
+    if 0 < drop < 1:
+        radius += 7 * abs(math.sin(drop * math.pi * 3.5)) * (1 - drop)
+        rel += CASINO_STEP * 1.6 * math.sin(drop * math.pi * 4.5) * (1 - drop) ** 1.4
+    return wheel_deg, _pocket_angle(index) + wheel_deg + rel, radius, drop
+
+
+def _ball_trail(u: float, motion: tuple[int, float, float, float], max_deg: float = 70.0) -> list[tuple[float, float]]:
+    """Estela que sigue la curva de la bola hacia atrás en el tiempo (como mucho `max_deg`)."""
+    _, b0, _, _ = _ball_at(u, *motion)
+    points = []
+    for j in range(40):
+        uu = max(0.0, u - j * 0.0016)
+        _, deg, r, _ = _ball_at(uu, *motion)
+        if abs(deg - b0) > max_deg:
+            break
+        points.append((W / 2 + math.cos(math.radians(deg)) * r, H / 2 + math.sin(math.radians(deg)) * r))
+        if uu == 0:
+            break
+    return points[::-1]
+
+
+def _wheel_layer(wheel_deg: float) -> Image.Image:
+    wheel = _wheel().rotate(-wheel_deg, resample=Image.Resampling.BICUBIC)
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    layer.alpha_composite(wheel, (int(W / 2 - wheel.width / 2), int(H / 2 - wheel.height / 2)))
+    return layer
+
+
+def render_casino(number: int, seed: int | None = None) -> Animation:
+    rng = random.Random(seed)
+    index = CASINO_WHEEL.index(number)
+    motion = (index, rng.random() * 360, 1.1 + rng.random() * 0.3, 6 + rng.random() * 1.5)
+    color = casino_color(number)
+    glow = POCKET_GLOW[color]
+    film = _Film()
+    ambient = drifting(rng, 10)
+    ticks: list[list[float]] = []  # casilla, intensidad
+    last_pocket = None
+    pop: list[Shard] = []
+    final: tuple[float, float] | None = None
+    dt = FRAME_MS / 1000
+    for now in range(0, CASINO_SPIN_MS + CASINO_RESULT_MS + 1, FRAME_MS):
+        u = min(1.0, now / CASINO_SPIN_MS)
+        t = now - CASINO_SPIN_MS  # tiempo desde que para
+        wheel_deg, ball_deg, radius, drop = _ball_at(u, *motion)
+        rad = math.radians(ball_deg)
+        bx, by = W / 2 + math.cos(rad) * radius, H / 2 + math.sin(rad) * radius
+        # La rueda, el halo y la cámara se mueven despacio: van a la mitad de fotogramas y el
+        # GIF pesa casi la mitad. La bola, su estela y las casillas que pisa van a todos.
+        held = now - now % (2 * FRAME_MS)
+        hu = min(1.0, held / CASINO_SPIN_MS)
+        wheel_deg, held_ball, held_r, drop = _ball_at(hu, *motion)
+        held_rad = math.radians(held_ball)
+        camera = (W / 2 + math.cos(held_rad) * held_r, H / 2 + math.sin(held_rad) * held_r)
+        if final is None and u >= 1:
+            final = (bx, by)
+            pop = burst(rng, bx, by, 60, 260, colors=(glow, glow, *SHARD_COLORS), gravity=40)
+        if u > 0.6:  # la casilla que pisa la bola se enciende un instante
+            pocket = round((ball_deg - _ball_at(u, *motion)[0] - _pocket_angle(0)) / CASINO_STEP) % len(CASINO_WHEEL)
+            if pocket != last_pocket:
+                ticks.append([pocket, 1.0])
+                last_pocket = pocket
+        bg = background(now, halo=(W / 2, H / 2, 175, 0.18 + 0.15 * drop))
+        bg = under(bg, _wheel_layer(wheel_deg))
+        light = Light()
+        drift(ambient, light, dt, 0.45)
+        for tick in ticks[:]:
+            n = CASINO_WHEEL[int(tick[0])]
+            light.img.paste(scale(POCKET_GLOW[casino_color(n)], 0.55 * tick[1]), (0, 0),
+                            _pocket_mask(_pocket_angle(int(tick[0])) + wheel_deg, POCKET_OUT, POCKET_IN))
+            tick[1] -= dt * 4
+            if tick[1] <= 0:
+                ticks.remove(tick)
+        if u >= 1:
+            light.img.paste(scale(glow, 0.7 * (0.8 + 0.2 * math.sin(t / 90))), (0, 0),
+                            _pocket_mask(_pocket_angle(index) + wheel_deg, POCKET_OUT + 2, POCKET_IN))
+        trail = _ball_trail(u, motion)
+        if len(trail) > 2:
+            wisp(light, trail, MOON, 0.9, 3)
+        add_glow(bg, bx, by, 16, MOON, 0.6)
+        fly(pop, light, dt)
+        held_t = held - CASINO_SPIN_MS
+        zoom = 1 + 0.32 * ease_out(max(0.0, (hu - 0.72) / 0.28), 2) if hu < 1 else 1.32 - 0.18 * ease_out(held_t / 900)
+        frame = compose(bg, light, layers=[(_ball(), (int(bx - 8), int(by - 8)))], zoom=zoom, focus=final or camera,
+                        flash=0.07 if 0 <= t < FRAME_MS else 0.0, flash_rgb=glow)
+        if u >= 1:
+            art._pill(frame, glow if color != "black" else (226, 228, 234), str(number), POCKET_NAME[color], max(0.0, (t - 250) / 300))
+        film.add(frame)
+    return film.finish(tuple(POCKET_GLOW.values()))
+
+
+def render_casino_still() -> bytes:
+    bg = background(0, halo=(W / 2, H / 2, 175, 0.18))
+    bg = under(bg, _wheel_layer(0))
+    rad = math.radians(-90 + 12)
+    bx, by = W / 2 + math.cos(rad) * TRACK_R, H / 2 + math.sin(rad) * TRACK_R
+    add_glow(bg, bx, by, 16, MOON, 0.6)
+    light = Light()
+    drift(drifting(random.Random(3), 10), light, 0.0, 0.45)
+    frame = compose(bg, light, layers=[(_ball(), (int(bx - 8), int(by - 8)))])
+    art._text_center(ImageDraw.Draw(frame), W / 2, H - BAR + 3, "Elige cuánto y a qué color", art._font(12, bold=False), (176, 182, 200))
+    return art._png(frame)
+
+
+# ---------------------------------------------------------------------------
+# Moneda del doble o nada
+
+
+LEDGE_Y = H * 0.74
+
+
+@lru_cache(maxsize=8)
+def _coin_face(text: str, win: bool, size: int = 110) -> Image.Image:
+    """Cara de plata con el canto azul (la de ×2) o cara apagada (la de perder)."""
+    k = 3
+    s = size * k
+    img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    if win:
+        rim, body, ink, shine = RIBBON, (214, 220, 234), (24, 28, 44), (255, 255, 255)
+    else:
+        rim, body, ink, shine = (70, 74, 90), (40, 42, 54), (200, 204, 216), (120, 126, 146)
+    draw.ellipse((0, 0, s - 1, s - 1), fill=rim)
+    draw.ellipse((5 * k, 5 * k, s - 5 * k, s - 5 * k), fill=mix(body, (0, 0, 0), 0.15))
+    draw.ellipse((9 * k, 9 * k, s - 9 * k, s - 9 * k), fill=body)
+    gloss = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    ImageDraw.Draw(gloss).ellipse((s * 0.18, s * 0.12, s * 0.55, s * 0.42), fill=shine + (90,))
+    img.alpha_composite(gloss.filter(ImageFilter.GaussianBlur(8 * k)))
+    draw.text((s / 2, s / 2), text, font=art._font((34 if len(text) <= 3 else 25) * k), fill=ink, anchor="mm")
+    return img.resize((size, size), Image.Resampling.LANCZOS)
+
+
+def _coin_sprite(front: Image.Image, back_face: Image.Image, phi: float) -> Image.Image:
+    """Moneda girando sobre su eje vertical, con el canto azul cuando se ve de lado."""
+    c = math.cos(phi)
+    src = front if c >= 0 else back_face
+    w = max(3, int(src.width * abs(c)))
+    piece = src.resize((w, src.height), Image.Resampling.BILINEAR)
+    thick = max(2, int(7 * (1 - abs(c))))
+    out = Image.new("RGBA", (max(w, 4) + thick, src.height), (0, 0, 0, 0))
+    edge = Image.new("RGBA", (w, src.height), (0, 0, 0, 0))
+    ImageDraw.Draw(edge).ellipse((0, 0, w - 1, src.height - 1), fill=mix(RIBBON, (10, 12, 30), 0.35) + (255,))
+    for i in range(thick, 0, -1):
+        out.alpha_composite(edge, (i if c < 0 else thick - i, 0))
+    out.alpha_composite(piece, (0 if c < 0 else thick, 0))
+    return out
+
+
+@lru_cache(maxsize=1)
+def _ledge() -> Image.Image:
+    """La repisa de piedra del banner: una losa oscura con el borde de arriba iluminado."""
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    top = int(LEDGE_Y)
+    draw.polygon([(W * 0.14, top), (W * 0.86, top), (W * 0.95, top + 26), (W * 0.05, top + 26)], fill=(52, 54, 64, 255))
+    draw.rectangle((W * 0.05, top + 26, W * 0.95, H), fill=(24, 25, 31, 255))
+    draw.line((W * 0.14, top, W * 0.86, top), fill=(150, 156, 172, 255), width=1)
+    rng = random.Random(4)
+    for _ in range(14):  # grietas de la piedra
+        x = rng.uniform(W * 0.1, W * 0.9)
+        y = rng.uniform(top + 4, top + 22)
+        draw.line((x, y, x + rng.uniform(-14, 14), y + rng.uniform(2, 8)), fill=(34, 35, 43, 255), width=1)
+    return img
+
+
+def _coin_shadow(bg: np.ndarray, width: float, k: float) -> np.ndarray:
+    shadow = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(shadow).ellipse((W / 2 - width / 2, LEDGE_Y + 2, W / 2 + width / 2, LEDGE_Y + 12), fill=int(200 * k))
+    shadow = shadow.filter(ImageFilter.GaussianBlur(4))
+    return bg * (1 - np.asarray(shadow, dtype=np.float32)[:, :, None] / 255 * 0.8)
+
+
+def render_coin(won: bool, low_label: str, seed: int | None = None) -> Animation:
+    """Sale de la repisa girando, se queda casi quieta en lo alto (cámara lenta, el halo se
+    carga y los cristales giran alrededor) y cae de golpe. Si gana, estalla en cristales;
+    si pierde, sale una bocanada de niebla y la luz se apaga."""
+    rng = random.Random(seed)
+    front, back_face = _coin_face("×2", True), _coin_face(low_label, False)
+    film = _Film()
+    ambient = drifting(rng, 10)
+    orbit = [[rng.random() * math.tau, rng.uniform(70, 95), rng.uniform(0.8, 1.6), rng.choice(SHARD_COLORS)] for _ in range(14)]
+    t_up, t_hover, t_fall, t_land, t_end = 350, 1000, 2500, 3200, 4700
+    half_turns = 12 + (0 if won else 1)  # termina enseñando su cara
+    rest_y = LEDGE_Y - front.height / 2 + 2
+    apex = H * 0.36
+    ghosts: list[tuple[Image.Image, float]] = []
+    pop: list[Shard] = []
+    puff: list[list[float]] = []
+    landed = False
+    dt = FRAME_MS / 1000
+    for now in range(0, t_end + 1, FRAME_MS):
+        # Altura: sube rápido, flota y cae de golpe con un botecito.
+        if now < t_up:
+            y = rest_y
+        elif now < t_hover:
+            y = rest_y + (apex - rest_y) * ease_out((now - t_up) / (t_hover - t_up), 2.2)
+        elif now < t_fall:
+            y = apex - 8 * math.sin((now - t_hover) / (t_fall - t_hover) * math.pi)
+        elif now < t_land:
+            q = (now - t_fall) / (t_land - t_fall)
+            y = apex + (rest_y - apex) * q * q
+        else:
+            q = (now - t_land) / 300
+            y = rest_y - (10 * math.sin(q * math.pi) if q < 1 else 0)
+        # Giro: rápido al subir, casi parado en lo alto y termina en su cara al caer.
+        prog = 0.0
+        if now >= t_up:
+            if now < t_hover:
+                prog = 0.55 * (now - t_up) / (t_hover - t_up)
+            elif now < t_fall:
+                prog = 0.55 + 0.2 * ease_out((now - t_hover) / (t_fall - t_hover), 1.5)
+            else:
+                prog = 0.75 + 0.25 * ease_out(min(1.0, (now - t_fall) / (t_land - t_fall)), 1.2)
+        hovering = t_hover <= now < t_fall
+        charge = ease_out((now - t_hover) / (t_fall - t_hover), 2) if hovering else (1.0 if now >= t_fall else 0.0)
+        if now >= t_land and not landed:
+            landed = True
+            if won:
+                pop = burst(rng, W / 2, rest_y, 80, 300, colors=(MOON, RIBBON, *SHARD_COLORS), gravity=70)
+            else:
+                puff = [[W / 2 + rng.uniform(-20, 20), rest_y + rng.uniform(-6, 6), rng.uniform(-40, 40), rng.uniform(-30, -6), 1.0] for _ in range(26)]
+        lift = (rest_y - y) / (rest_y - apex)
+        bg = background(now, halo=(W / 2, apex, 130 + 50 * charge, 0.12 + 0.35 * charge * (0.4 if landed and not won else 1)))
+        bg = under(bg, _ledge())
+        bg = _coin_shadow(bg, 80 * (1 - lift * 0.6), 1 - lift * 0.7)
+        light = Light()
+        drift(ambient, light, dt, 0.45, LEDGE_Y)
+        if hovering or t_fall <= now < t_land:
+            for o in orbit:
+                o[0] += o[2] * (1.5 + 3 * charge) * dt
+                Shard(W / 2 + math.cos(o[0]) * o[1], y + math.sin(o[0]) * o[1] * 0.45, 0, 0, 2.6, o[0] * 3, 0, o[3]).draw(light, 0.4 + 0.6 * charge)
+        if landed:
+            sprite = front if won else back_face
+            if won:
+                add_glow(bg, W / 2, y, 120, MOON, 0.45 * max(0.0, 1 - (now - t_land) / 1600) + 0.1)
+        else:
+            sprite = _coin_sprite(front, back_face, math.pi * half_turns * prog)
+        layers = []
+        if t_up <= now < t_hover or t_fall <= now < t_land:  # estela: los dos fotogramas anteriores, tenues
+            for ghost, gy in ghosts[-2:]:
+                faded = ghost.copy()
+                faded.putalpha(faded.getchannel("A").point(lambda v: v // 4))
+                layers.append((faded, (int(W / 2 - ghost.width / 2), int(gy - ghost.height / 2))))
+        layers.append((sprite, (int(W / 2 - sprite.width / 2), int(y - sprite.height / 2))))
+        ghosts.append((sprite, y))
+        del ghosts[:-2]
+        for p in puff[:]:
+            p[0] += p[2] * dt
+            p[1] += p[3] * dt
+            p[4] -= dt * 0.7
+            if p[4] <= 0:
+                puff.remove(p)
+                continue
+            add_glow(bg, p[0], p[1], 26 + (1 - p[4]) * 30, (120, 124, 140), 0.25 * p[4])
+        fly(pop, light, dt)
+        after = 1.0 if now < t_land else max(0.0, 1 - (now - t_land) / 500)
+        frame = compose(bg, light, layers=layers, flash=0.09 if won and 0 <= now - t_land < FRAME_MS else 0.0,
+                        vignette=0.4 * charge * after, zoom=1 + 0.12 * charge * (1 if now < t_land else max(0.0, 1 - (now - t_land) / 600)),
+                        focus=(W / 2, y))
+        film.add(frame)
+    return film.finish()

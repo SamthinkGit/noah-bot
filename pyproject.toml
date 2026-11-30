@@ -17,6 +17,7 @@ dependencies = [
     "langchain-xai>=1.2.2",
     "langsmith>=0.6.2",
     "librespot",
+    "numpy>=2.0",
     "pillow>=12.1.0",
     "psutil>=7.0",
     "pynacl>=1.5,<1.6",

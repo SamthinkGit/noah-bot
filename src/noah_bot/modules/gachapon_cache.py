@@ -1,6 +1,6 @@
 """Caché en disco de las animaciones del gachapon.
 
-Generar un GIF cuesta 1-2 s de CPU, y ese era casi todo el retraso al tirar. Como los
+Generar un GIF cuesta unos segundos de CPU, y ese era casi todo el retraso al tirar. Como los
 resultados posibles son pocos (cada premio de la cinta, cada premio del gacha, los 37
 números de la ruleta, cara o cruz), cada uno se genera una vez y se guarda:
 
@@ -22,14 +22,14 @@ from pathlib import Path
 from typing import Any, Callable
 
 from noah_bot.modules import gachapon as gp
-from noah_bot.modules import gachapon_art as art
+from noah_bot.modules import gachapon_anim as anim
 
 log = logging.getLogger(__name__)
-ART_VERSION = "3"  # súbelo si cambia el dibujo, para no reutilizar GIF viejos
+ART_VERSION = "5"  # súbelo si cambia el dibujo, para no reutilizar GIF viejos
 SHARED = "comun"  # la ruleta de casino no depende del servidor
 REEL_VARIANTS = 2
 STAR_VARIANTS = 1
-Render = Callable[[int], art.Animation]
+Render = Callable[[int], anim.Animation]
 
 
 def _short(text: str) -> str:
@@ -55,21 +55,21 @@ class AnimationCache:
     def _variants(self, folder: Path, key: str) -> list[Path]:
         return sorted(folder.glob(f"{key}-*.json")) if folder.exists() else []
 
-    def _load(self, meta: Path) -> art.Animation | None:
+    def _load(self, meta: Path) -> anim.Animation | None:
         try:
             info = json.loads(meta.read_text(encoding="utf-8"))
-            return art.Animation(meta.with_suffix(".gif").read_bytes(), meta.with_suffix(".png").read_bytes(), int(info["duration_ms"]))
+            return anim.Animation(meta.with_suffix(".gif").read_bytes(), meta.with_suffix(".png").read_bytes(), int(info["duration_ms"]))
         except (OSError, ValueError, KeyError):
             return None
 
-    def _save(self, folder: Path, key: str, variant: int, animation: art.Animation) -> None:
+    def _save(self, folder: Path, key: str, variant: int, animation: anim.Animation) -> None:
         folder.mkdir(parents=True, exist_ok=True)
         base = folder / f"{key}-{variant}"
         base.with_suffix(".gif").write_bytes(animation.gif)
         base.with_suffix(".png").write_bytes(animation.still)
         base.with_suffix(".json").write_text(json.dumps({"duration_ms": animation.duration_ms}), encoding="utf-8")
 
-    async def _get(self, scope: str, signature: str, key: str, render: Render, variants: int) -> art.Animation:
+    async def _get(self, scope: str, signature: str, key: str, render: Render, variants: int) -> anim.Animation:
         folder = self._dir(scope, signature)
         stored = self._variants(folder, key)
         if stored:
@@ -92,30 +92,30 @@ class AnimationCache:
     # -- animaciones concretas -----------------------------------------------
 
     def _reel_job(self, cfg: dict[str, Any], reward: dict[str, Any]) -> tuple[str, Render, int]:
-        return f"cinta{reward['id']}", lambda seed: art.render_roulette(cfg, reward, seed=seed), REEL_VARIANTS
+        return f"cinta{reward['id']}", lambda seed: anim.render_roulette(cfg, reward, seed=seed), REEL_VARIANTS
 
     def _star_job(self, cfg: dict[str, Any], rarity_id: str, name: str) -> tuple[str, Render, int]:
         key = f"estrella-{rarity_id}-{_short(name)}"
-        return key, lambda seed: art.render_star(cfg, {"rarity": rarity_id, "name": name}, seed=seed), STAR_VARIANTS
+        return key, lambda seed: anim.render_star(cfg, {"rarity": rarity_id, "name": name}, seed=seed), STAR_VARIANTS
 
     def _coin_job(self, cfg: dict[str, Any], won: bool) -> tuple[str, Render, int]:
-        low = f"{gp.roulette_minimum(cfg)}p"
-        return f"moneda-{int(won)}-{low}", lambda seed: art.render_coin(won, low, seed=seed), 1
+        low = f"{gp.roulette_minimum(cfg)} ec"
+        return f"moneda-{int(won)}-{low}", lambda seed: anim.render_coin(won, low, seed=seed), 1
 
-    async def reel(self, guild_id: int, cfg: dict[str, Any], reward: dict[str, Any]) -> art.Animation:
+    async def reel(self, guild_id: int, cfg: dict[str, Any], reward: dict[str, Any]) -> anim.Animation:
         key, render, variants = self._reel_job(cfg, reward)
         return await self._get(str(guild_id), self.signature(cfg), key, render, variants)
 
-    async def star(self, guild_id: int, cfg: dict[str, Any], rarity_id: str, name: str) -> art.Animation:
+    async def star(self, guild_id: int, cfg: dict[str, Any], rarity_id: str, name: str) -> anim.Animation:
         key, render, variants = self._star_job(cfg, rarity_id, name)
         return await self._get(str(guild_id), self.signature(cfg), key, render, variants)
 
-    async def coin(self, guild_id: int, cfg: dict[str, Any], won: bool) -> art.Animation:
+    async def coin(self, guild_id: int, cfg: dict[str, Any], won: bool) -> anim.Animation:
         key, render, variants = self._coin_job(cfg, won)
         return await self._get(str(guild_id), self.signature(cfg), key, render, variants)
 
-    async def casino(self, number: int) -> art.Animation:
-        return await self._get(SHARED, ART_VERSION, f"ruleta{number}", lambda seed: art.render_casino(number, seed=seed), 1)
+    async def casino(self, number: int) -> anim.Animation:
+        return await self._get(SHARED, ART_VERSION, f"ruleta{number}", lambda seed: anim.render_casino(number, seed=seed), 1)
 
     # -- preparar en segundo plano --------------------------------------------
 
@@ -141,12 +141,14 @@ class AnimationCache:
     async def _prewarm(self, scope: str, cfg: dict[str, Any], include_casino: bool) -> None:
         signature = self.signature(cfg)
         await asyncio.to_thread(self._clean, scope, signature)
+        if include_casino:  # las ruletas de una versión anterior del dibujo
+            await asyncio.to_thread(self._clean, SHARED, ART_VERSION)
         made = 0
         try:
             work: list[tuple[str, str, str, Render, int]] = [(scope, signature, *job) for job in self._jobs(cfg)]
             if include_casino:
                 for number in gp.CASINO_WHEEL:
-                    work.append((SHARED, ART_VERSION, f"ruleta{number}", lambda seed, n=number: art.render_casino(n, seed=seed), 1))
+                    work.append((SHARED, ART_VERSION, f"ruleta{number}", lambda seed, n=number: anim.render_casino(n, seed=seed), 1))
             for job_scope, job_sig, key, render, variants in work:
                 folder = self._dir(job_scope, job_sig)
                 for variant in range(variants):

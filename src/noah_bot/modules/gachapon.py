@@ -1,10 +1,10 @@
-"""Gachapon: monedas por estar en VC, ruleta, gacha con banner y apuestas con bote común.
+"""Gachapon: ecos por estar en VC, ruleta, gacha con banner y apuestas con bote común.
 
 Todo se guarda en `gachapon.json`, por servidor:
 
 - `config`: banner, rarezas, premios del gacha y de la ruleta, precios y probabilidades.
   Lo edita el admin desde el panel y cualquiera puede verlo con `.noah gachapon rules`.
-- `users`: monedas, minutos en VC, pity, tiradas compradas e inventario de cada persona.
+- `users`: ecos, minutos en VC, pity, tiradas compradas e inventario de cada persona.
 - `bets`: apuestas con su bote, estado y reportes.
 - `winners` y `banners`: ganadores del destacado y mensajes de banner publicados.
 
@@ -16,6 +16,7 @@ import json
 import math
 import os
 import random
+import re
 import threading
 import time
 import unicodedata
@@ -44,7 +45,7 @@ MAX_BANNERS = 12  # banners por servidor que se mantienen al día
 MAX_RARITIES = 8
 MAX_REWARDS = 25  # límite de opciones de un desplegable de Discord
 DEST_ID = "dest"
-CONFIG_VERSION = 4
+CONFIG_VERSION = 5  # 5: las monedas pasan a llamarse ecos
 # Dentro de una rareza, parte de las tiradas que son cosmético (el resto, premio normal).
 # Con los pesos por defecto: común ≈ 1 de cada 5 tiradas, raro 1/20, épico 1/80,
 # legendario 1/400.
@@ -77,7 +78,7 @@ SLOTS = (
 )
 SLOT_NAMES = dict(SLOTS)
 CUSTOM_SLOTS = ("color", "title")
-DUPLICATE_COINS = (2, 5, 15, 40, 80, 150)  # monedas por repetido según el nivel de rareza
+DUPLICATE_COINS = (2, 5, 15, 40, 80, 150)  # ecos por repetido según el nivel de rareza
 MAX_COSMETICS = 80
 _DEFAULT_COSMETICS: tuple[tuple[str, str, str, str, str | None, bool], ...] = (
     # (id, ranura, nombre, rareza, valor, de serie)
@@ -152,12 +153,12 @@ def _default_config() -> dict[str, Any]:
             {"id": "l", "name": "Legendario", "color": "#ff9f43", "stars": 5, "weight": 1},
         ],
         "gacha": [
-            {"id": 1, "rarity": "c", "icon": "🪙", "name": "2 monedas", "coins": 2},
-            {"id": 2, "rarity": "c", "icon": "🪙", "name": "3 monedas", "coins": 3},
-            {"id": 3, "rarity": "c", "icon": "🪙", "name": "4 monedas", "coins": 4},
-            {"id": 4, "rarity": "r", "icon": "💰", "name": "12 monedas", "coins": 12},
-            {"id": 6, "rarity": "e", "icon": "💰", "name": "40 monedas", "coins": 40},
-            {"id": 9, "rarity": "l", "icon": "💰", "name": "150 monedas", "coins": 150},
+            {"id": 1, "rarity": "c", "icon": "🪙", "name": "2 ecos", "coins": 2},
+            {"id": 2, "rarity": "c", "icon": "🪙", "name": "3 ecos", "coins": 3},
+            {"id": 3, "rarity": "c", "icon": "🪙", "name": "4 ecos", "coins": 4},
+            {"id": 4, "rarity": "r", "icon": "💰", "name": "12 ecos", "coins": 12},
+            {"id": 6, "rarity": "e", "icon": "💰", "name": "40 ecos", "coins": 40},
+            {"id": 9, "rarity": "l", "icon": "💰", "name": "150 ecos", "coins": 150},
         ],
         "roulette": _default_roulette(),
         "cosmetics": _default_cosmetics(),
@@ -166,23 +167,30 @@ def _default_config() -> dict[str, Any]:
 
 
 def _default_roulette() -> list[dict[str, Any]]:
-    """Ruleta a 3p: de media devuelve ~2,6p por tirada (un 86 %) y nunca da 0."""
+    """Ruleta a 3 ec: de media devuelve ~2,6 ec por tirada (un 86 %) y nunca da 0."""
     return [
-        {"id": 11, "kind": "coins", "mult": 0.34, "weight": 40, "rarity": "c"},  # 1p
-        {"id": 12, "kind": "coins", "mult": 0.67, "weight": 25, "rarity": "c"},  # 2p
-        {"id": 13, "kind": "coins", "mult": 1, "weight": 15, "rarity": "c"},  # 3p
-        {"id": 14, "kind": "coins", "mult": 2, "weight": 8, "rarity": "r"},  # 6p
-        {"id": 15, "kind": "coins", "mult": 4, "weight": 2.5, "rarity": "e"},  # 12p
-        {"id": 16, "kind": "coins", "mult": 10, "weight": 0.5, "rarity": "l"},  # 30p
+        {"id": 11, "kind": "coins", "mult": 0.34, "weight": 40, "rarity": "c"},  # 1 ec
+        {"id": 12, "kind": "coins", "mult": 0.67, "weight": 25, "rarity": "c"},  # 2 ec
+        {"id": 13, "kind": "coins", "mult": 1, "weight": 15, "rarity": "c"},  # 3 ec
+        {"id": 14, "kind": "coins", "mult": 2, "weight": 8, "rarity": "r"},  # 6 ec
+        {"id": 15, "kind": "coins", "mult": 4, "weight": 2.5, "rarity": "e"},  # 12 ec
+        {"id": 16, "kind": "coins", "mult": 10, "weight": 0.5, "rarity": "l"},  # 30 ec
         {"id": 17, "kind": "don", "weight": 4, "rarity": "e"},
         {"id": 18, "kind": "spins", "n": 1, "weight": 4.5, "rarity": "r"},
         {"id": 19, "kind": "gacha", "n": 1, "weight": 0.5, "rarity": DEST_ID},
     ]
 
 
-# Ruleta por defecto de la versión 1 (tirada a 10p): si un servidor la sigue teniendo
+# Ruleta por defecto de la versión 1 (tirada a 10 ec): si un servidor la sigue teniendo
 # sin tocar, se cambia por la nueva al cargar.
 _V1_ROULETTE_IDS = [11, 12, 13, 14, 15, 16, 17, 18]
+
+
+def _to_ecos(text: str) -> str:
+    """«150 monedas» → «150 ecos»: nombres guardados de antes de llamar ecos a las monedas."""
+    for old, new in (("Monedas", "Ecos"), ("monedas", "ecos"), ("Moneda", "Eco"), ("moneda", "eco")):
+        text = re.sub(rf"\b{old}\b", new, text)
+    return re.sub(r"\b(\d+)p\b", r"\1 ec", text)
 
 
 def _migrate_config(cfg: dict[str, Any]) -> bool:
@@ -197,6 +205,10 @@ def _migrate_config(cfg: dict[str, Any]) -> bool:
         cfg["cosmetics"] = _default_cosmetics()
     if version < 4:
         cfg.setdefault("cosmetic_share", DEFAULT_COSMETIC_SHARE)
+    if version < 5:
+        for row in [*cfg.get("gacha", []), *cfg.get("roulette", [])]:
+            if "name" in row:
+                row["name"] = _to_ecos(str(row["name"]))
     cfg["version"] = CONFIG_VERSION
     return True
 
@@ -443,7 +455,7 @@ def roulette_caption(reward: dict[str, Any], value: int | None = None) -> str:
     """Texto pequeño de la casilla de la cinta."""
     kind = reward["kind"]
     if kind == "coins":
-        return "moneda" if value == 1 else "monedas"
+        return "eco" if value == 1 else "ecos"
     if kind == "spins":
         return "tirada" if reward["n"] == 1 else "tiradas"
     if kind == "gacha":
@@ -457,7 +469,7 @@ def roulette_name(cfg: dict[str, Any], reward: dict[str, Any]) -> str:
     kind = reward["kind"]
     if kind == "coins":
         value = roulette_value(cfg, reward)
-        return f"{value} {'moneda' if value == 1 else 'monedas'}"
+        return f"{value} {'eco' if value == 1 else 'ecos'}"
     if kind == "spins":
         n = reward["n"]
         return f"+{n} {'tirada' if n == 1 else 'tiradas'} de cinta"
@@ -549,6 +561,15 @@ class GachaponStore:
         guild.setdefault("winners", [])
         guild.setdefault("banners", [])
         guild.setdefault("history", [])
+        if not guild.get("ecos"):
+            # Una vez por servidor: los premios ya ganados y el historial también hablan de ecos.
+            for user in guild["users"].values():
+                for row in user.get("inventory", []):
+                    row["name"] = _to_ecos(str(row["name"]))
+            for row in guild["history"]:
+                row["text"] = _to_ecos(str(row["text"]))
+            guild["ecos"] = True
+            self._save()
         return guild
 
     def _user(self, guild_id: int, user_id: int) -> dict[str, Any]:
@@ -689,7 +710,7 @@ class GachaponStore:
             self._save()
             return None
 
-    # -- usuarios y monedas --------------------------------------------------
+    # -- usuarios y ecos --------------------------------------------------
 
     def user(self, guild_id: int, user_id: int) -> dict[str, Any]:
         with self._lock:
@@ -702,11 +723,11 @@ class GachaponStore:
             return [row for row in ranked if row[1] > 0][:limit]
 
     def add_vc_minute(self, guild_id: int, user_ids: list[int]) -> None:
-        """Un minuto en VC para cada uno. Las monedas se acumulan con decimales."""
+        """Un minuto en VC para cada uno. Los ecos se acumulan con decimales."""
         if not user_ids:
             return
         with self._lock:
-            # `carry` cuenta en sesentavos de moneda: con enteros, 60 min dan justo `coins_per_hour`.
+            # `carry` cuenta en sesentavos de eco: con enteros, 60 min dan justo `coins_per_hour`.
             rate = int(self._guild(guild_id)["config"]["coins_per_hour"])
             for user_id in user_ids:
                 user = self._user(guild_id, user_id)
@@ -743,10 +764,10 @@ class GachaponStore:
             if amount <= 0:
                 return "La cantidad tiene que ser mayor que 0."
             if sender == receiver:
-                return "No puedes pasarte monedas a ti mismo."
+                return "No puedes pasarte ecos a ti mismo."
             source = self._user(guild_id, sender)
             if source["coins"] < amount:
-                return f"No tienes {amount}p. Tienes {source['coins']}p."
+                return f"No tienes {amount} ec. Tienes {source['coins']} ec."
             source["coins"] -= amount
             self._user(guild_id, receiver)["coins"] += amount
             self._save()
@@ -761,7 +782,7 @@ class GachaponStore:
             price = pack_price(kind, amount, cfg)
             user = self._user(guild_id, user_id)
             if user["coins"] < price:
-                return f"Te faltan {price - user['coins']}p."
+                return f"Te faltan {price - user['coins']} ec."
             user["coins"] -= price
             user["r_tokens" if kind == "r" else "g_tokens"] += amount
             self._save()
@@ -838,7 +859,7 @@ class GachaponStore:
 
     def settle_double(self, guild_id: int, user_id: int, flip: bool, rng: random.Random | None = None) -> tuple[bool, int]:
         """Doble o nada: cobrar el precio de la tirada o lanzar la moneda (doble o el
-        premio mínimo, nunca 0). Devuelve (ganó, monedas)."""
+        premio mínimo, nunca 0). Devuelve (ganó, ecos)."""
         rng = rng or random.Random()
         with self._lock:
             cfg = self._guild(guild_id)["config"]
@@ -863,10 +884,10 @@ class GachaponStore:
             if amount <= 0:
                 return {"error": "La apuesta tiene que ser mayor que 0."}
             if amount > CASINO_MAX_BET:
-                return {"error": f"Como mucho se pueden apostar {CASINO_MAX_BET}p por tirada."}
+                return {"error": f"Como mucho se pueden apostar {CASINO_MAX_BET} ec por tirada."}
             user = self._user(guild_id, user_id)
             if user["coins"] < amount:
-                return {"error": f"No tienes {amount}p. Tienes {user['coins']}p."}
+                return {"error": f"No tienes {amount} ec. Tienes {user['coins']} ec."}
             user["coins"] -= amount
             number = rng.choice(CASINO_WHEEL)
             landed = casino_color(number)
@@ -906,7 +927,7 @@ class GachaponStore:
                 item = rng.choice([p for p in pool if p["type"] == kind])
                 user["pity"] = pity
                 if item["type"] == "cosmetic":
-                    # Cosmético: si es nuevo se guarda; si ya lo tenía, se convierte en monedas.
+                    # Cosmético: si es nuevo se guarda; si ya lo tenía, se convierte en ecos.
                     is_new = item["id"] not in user["cosmetics"]
                     coins = 0 if is_new else duplicate_coins(cfg, chosen["id"])
                     if is_new:
@@ -1134,7 +1155,7 @@ class GachaponStore:
                 return "La cantidad tiene que ser mayor que 0."
             user = self._user(guild_id, user_id)
             if user["coins"] < amount:
-                return f"Tienes {user['coins']}p."
+                return f"Tienes {user['coins']} ec."
             user["coins"] -= amount
             stakes = bet["stakes"].setdefault(str(user_id), {})
             stakes[str(option)] = int(stakes.get(str(option), 0)) + amount

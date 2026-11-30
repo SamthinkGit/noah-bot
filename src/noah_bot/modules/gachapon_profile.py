@@ -363,7 +363,8 @@ def _credencial(data: ProfileData) -> Image.Image:
     for i, (label, value) in enumerate(data.stats[:4]):
         x = (360 + i * 138) * S
         draw.text((x, 208 * S), label, font=_font(14 * S, bold=False), fill=(170, 172, 180))
-        draw.text((x, 228 * S), value, font=_font(28 * S), fill=WHITE)
+        # Cifras largas («125.400 ec») encogen para no pisar la columna de al lado.
+        draw.text((x, 256 * S), value, font=_fit(draw, value, 28, 128 * S), fill=WHITE, anchor="ls")
     if data.showcase:
         mask, _ = _spaced_mask(image.size, 362 * S, 300 * S, "VITRINA", _font(12 * S), 2 * S)
         _paint(image, mask, (140, 142, 150))
@@ -376,7 +377,7 @@ def _credencial(data: ProfileData) -> Image.Image:
             if x > 880 * S:
                 break
     if data.rank:
-        tag = f"#{data.rank} en monedas · .nachapon"
+        tag = f"#{data.rank} en ecos · .nachapon"
         font = _font(14 * S, bold=False)
         draw.text((W - 30 * S - draw.textlength(tag, font=font), H - 44 * S), tag, font=font, fill=(130, 132, 140))
     _border(image, data.color, 0.55)
@@ -408,7 +409,7 @@ def _vitrina(data: ProfileData) -> Image.Image:
     _paint(image, mask, data.color)
     draw = ImageDraw.Draw(image)
     if data.rank:
-        tag = f"#{data.rank} en monedas"
+        tag = f"#{data.rank} en ecos"
         mono = _font(14 * S)
         draw.text((W - 34 * S - draw.textlength(tag, font=mono), top + 26 * S), tag, font=mono, fill=(140, 142, 150))
     for i, (label, value) in enumerate(data.stats[:4]):

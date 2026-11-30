@@ -1,13 +1,13 @@
-"""`.noah gachapon` (alias `.nachapon`): casino con monedas que se ganan en VC.
+"""`.noah gachapon` (alias `.nachapon`): casino con ecos que se ganan en VC.
 
 El banner es una pantalla compartida: quien pulsa **Ruleta**, **Cinta** o **Gacha** toma el turno
 y todo el canal ve en directo su tirada en ese mismo mensaje. Al salir (o tras un rato
 sin jugar) vuelve el banner con los ganadores y las apuestas en marcha.
 
-- Monedas: estar en VC con al menos otra persona, sin ensordecer, da `coins_per_hour`.
-- Ruleta: de casino, rojo o negro (×2) y verde (×36), solo monedas.
+- Ecos: estar en VC con al menos otra persona, sin ensordecer, da `coins_per_hour`.
+- Ruleta: de casino, rojo o negro (×2) y verde (×36), solo ecos.
 - Cinta: tiradas compradas (la primera del día gratis); ningún premio da 0.
-- Gacha: tiradas de 10p o 12 por 100p, con pity y un premio destacado que elige el admin.
+- Gacha: tiradas de 10 ec o 12 por 100 ec, con pity y un premio destacado que elige el admin.
 - Apuestas: bote común; las resuelve quien las abre y el resto puede reportarlas.
 
 Toda compra pide confirmación. El admin lo configura todo con `.noah gachapon admin` y
@@ -31,6 +31,7 @@ from discord.ext import commands, tasks
 
 from noah_bot.commands.vc_stats import _voice_rooms
 from noah_bot.modules import gachapon as gp
+from noah_bot.modules import gachapon_anim as anim
 from noah_bot.modules import gachapon_art as art
 from noah_bot.modules.gachapon_cache import AnimationCache
 from noah_bot.modules import gachapon_profile as gpro
@@ -56,9 +57,9 @@ HELP = register_help(
         key="gachapon",
         emoji="🎰",
         name="Gachapon",
-        summary="Monedas por estar en VC, ruleta, cinta, gacha con banner y apuestas",
+        summary="Ecos por estar en VC, ruleta, cinta, gacha con banner y apuestas",
         description=(
-            "Estar en VC con más gente da monedas (10 h = 100p). Se gastan en la ruleta, la cinta, el "
+            "Estar en VC con más gente da ecos (10 h = 100 ec). Se gastan en la ruleta, la cinta, el "
             "gacha y en apuestas con bote común. El banner es una pantalla compartida: todos ven "
             "en directo quién tira y qué le sale."
         ),
@@ -72,8 +73,8 @@ HELP = register_help(
                     HelpEntry(".noah gachapon gacha", "Saca el banner y coge el turno de gacha."),
                     HelpEntry(".noah gachapon profile [@usuario]", "Tu perfil en imagen. Con Personalizar equipas los cosméticos que te han salido."),
                     HelpEntry(".noah gachapon bets", "Apuestas en marcha, con enlace a cada una."),
-                    HelpEntry(".noah gachapon give @usuario <cantidad>", "Pasa monedas a otra persona (pide confirmación)."),
-                    HelpEntry(".noah gachapon top", "Quién tiene más monedas."),
+                    HelpEntry(".noah gachapon give @usuario <cantidad>", "Pasa ecos a otra persona (pide confirmación)."),
+                    HelpEntry(".noah gachapon top", "Quién tiene más ecos."),
                     HelpEntry(".noah gachapon rules", "Rarezas, premios y probabilidades actuales."),
                 ),
                 text="-# Atajo: `.nachapon` en lugar de `.noah gachapon`, p. ej. `.nachapon roulette`.",
@@ -84,7 +85,7 @@ HELP = register_help(
                     HelpEntry(".noah gachapon admin", "Panel para editar banner, rarezas, premios y precios.", staff=True),
                     HelpEntry(
                         ".noah gachapon coins @usuario [+50|-20|=300]",
-                        "Ajusta a mano las monedas de alguien (sin cantidad, enseña su saldo).",
+                        "Ajusta a mano los ecos de alguien (sin cantidad, enseña su saldo).",
                         staff=True,
                     ),
                     HelpEntry(
@@ -236,9 +237,9 @@ def _bets_text(guild: discord.Guild, store: gp.GachaponStore) -> str:
         mark = " 🔒" if bet["state"] == "frozen" else " ⏳" if bet["state"] == "review" else ""
         if bet.get("message_id"):
             url = f"https://discord.com/channels/{guild.id}/{bet['channel_id']}/{bet['message_id']}"
-            lines.append(f"[{title}]({url}){mark} · `{pot}p`")
+            lines.append(f"[{title}]({url}){mark} · `{pot} ec`")
         else:
-            lines.append(f"{title}{mark} · `{pot}p`")
+            lines.append(f"{title}{mark} · `{pot} ec`")
     if len(bets) > 6:
         lines.append(f"-# y {len(bets) - 6} más · `.nachapon bets`")
     return "\n".join(lines)
@@ -284,10 +285,10 @@ def build_banner_view(guild: discord.Guild, store: gp.GachaponStore, session: Se
         box.add_item(discord.ui.MediaGallery(discord.MediaGalleryItem(f"attachment://{session.screen[0]}")))
     if session.last:
         box.add_item(discord.ui.TextDisplay(session.last))
-    # Las monedas de quien juega, siempre a la vista.
-    coins = f"🪙 Tienes **{user['coins']}p**"
+    # Los ecos de quien juega, siempre a la vista.
+    coins = f"🪙 Tienes **{user['coins']} ec**"
     if casino:
-        info = f"{coins} · apuestas **{session.bet}p**\n-# Rojo o negro paga ×2, verde ×{gp.CASINO_GREEN_MULT}. Cambia la apuesta con el primer botón."
+        info = f"{coins} · apuestas **{session.bet} ec**\n-# Rojo o negro paga ×2, verde ×{gp.CASINO_GREEN_MULT}. Cambia la apuesta con el primer botón."
     elif roulette:
         tokens = user["r_tokens"]
         info = f"{coins} · 🎟️ **{tokens}** {'tirada' if tokens == 1 else 'tiradas'} de cinta\n-# La primera del día es gratis."
@@ -302,7 +303,7 @@ def build_banner_view(guild: discord.Guild, store: gp.GachaponStore, session: Se
         view.add_item(box)
         return view
     if casino:
-        row.add_item(_button("amount", f"Apuesta: {session.bet}p", GREY_BUTTON))
+        row.add_item(_button("amount", f"Apuesta: {session.bet} ec", GREY_BUTTON))
         row.add_item(_button("play", "🔴 Rojo", GREY_BUTTON, arg="red"))
         row.add_item(_button("play", "⚫ Negro", GREY_BUTTON, arg="black"))
         row.add_item(_button("play", "🟢 Verde", GREY_BUTTON, arg="green"))
@@ -311,7 +312,7 @@ def build_banner_view(guild: discord.Guild, store: gp.GachaponStore, session: Se
         row.add_item(_button("hist", "Historial", GREY_BUTTON))
         row.add_item(_button("exit", "Salir", GREY_BUTTON))
     elif session.double:
-        row.add_item(_button("cash", f"Cobrar {cfg['spin_price']}p", GREY_BUTTON))
+        row.add_item(_button("cash", f"Cobrar {cfg['spin_price']} ec", GREY_BUTTON))
         row.add_item(_button("flip", "Lanzar moneda", GREY_BUTTON))
     else:
         tokens = user["r_tokens"] if roulette else user["g_tokens"]
@@ -369,13 +370,13 @@ async def _prepare_mode(bot: discord.Client, guild: discord.Guild, session: Sess
     if mode == "reel":
         if store.claim_free_spin(guild.id, user_id):
             session.last = "🎁 La primera tirada de cinta del día es gratis: ya la tienes."
-        still = await asyncio.to_thread(art.render_roulette_still, cfg)
+        still = await asyncio.to_thread(anim.render_roulette_still, cfg)
         session.screen = ("cinta.png", still)
     elif mode == "casino":
-        still = await asyncio.to_thread(art.render_casino_still)
+        still = await asyncio.to_thread(anim.render_casino_still)
         session.screen = ("ruleta.png", still)
     else:
-        still = await asyncio.to_thread(art.render_star_still, cfg)
+        still = await asyncio.to_thread(anim.render_star_still, cfg)
         session.screen = ("gacha.png", still)
 
 
@@ -536,17 +537,17 @@ async def _confirm_buy(interaction: discord.Interaction, banner: discord.Message
     price = gp.pack_price(kind, amount, cfg)
     coins = store.user(guild.id, interaction.user.id)["coins"]
     what = f"{amount} {'tirada' if amount == 1 else 'tiradas'} de {'cinta' if kind == 'r' else 'gacha'}"
-    rows = [("Precio", f"{price}p")]
+    rows = [("Precio", f"{price} ec")]
     if kind == "g" and amount >= gp.PACK_SIZE:
         packs = amount // gp.PACK_SIZE
-        rows.append(("Oferta", f"{packs * gp.PACK_SIZE} a {gp.PACK_PRICE}p cada {gp.PACK_SIZE}"))
-    rows += [("Tienes", f"{coins}p"), ("Te quedan", f"{coins - price}p") if coins >= price else ("Te faltan", f"{price - coins}p")]
+        rows.append(("Oferta", f"{packs * gp.PACK_SIZE} a {gp.PACK_PRICE} ec cada {gp.PACK_SIZE}"))
+    rows += [("Tienes", f"{coins} ec"), ("Te quedan", f"{coins - price} ec") if coins >= price else ("Te faltan", f"{price - coins} ec")]
     view = ConfirmView(
         interaction.user.id,
         title="🛒 Confirmar compra",
         body=f"**{what}**",
         rows=rows,
-        confirm_label=f"Comprar por {price}p",
+        confirm_label=f"Comprar por {price} ec",
         can_confirm=coins >= price,
     )
 
@@ -566,7 +567,7 @@ async def _confirm_buy(interaction: discord.Interaction, banner: discord.Message
 
 async def _buy_now(interaction: discord.Interaction, banner: discord.Message, session: Session, kind: str, amount: int) -> None:
     """Compra desde el formulario: escribir el número y enviarlo ya es confirmar.
-    No hay mensaje aparte: el banner enseña al momento las monedas y tiradas nuevas."""
+    No hay mensaje aparte: el banner enseña al momento los ecos y tiradas nuevas."""
     guild = interaction.guild
     assert guild is not None
     store = _store(interaction.client)
@@ -585,15 +586,15 @@ def _roulette_result_text(cfg: dict[str, Any], reward: dict[str, Any], pity_adde
     kind = reward["kind"]
     tag = _rarity_tag(cfg, reward["rarity"])
     if kind == "coins":
-        text = f"{tag} · **+{gp.roulette_value(cfg, reward)}p**"
+        text = f"{tag} · **+{gp.roulette_value(cfg, reward)} ec**"
     elif kind == "spins":
         text = f"{tag} · **{gp.roulette_name(cfg, reward)}**"
     elif kind == "gacha":
         text = f"{tag} · **+{gp.roulette_name(cfg, reward)}**"
     elif kind == "don":
         text = (
-            f"{tag} · **Doble o nada**: cobras {cfg['spin_price']}p o lanzas la moneda "
-            f"({cfg['spin_price'] * 2}p o {gp.roulette_minimum(cfg)}p)"
+            f"{tag} · **Doble o nada**: cobras {cfg['spin_price']} ec o lanzas la moneda "
+            f"({cfg['spin_price'] * 2} ec o {gp.roulette_minimum(cfg)} ec)"
         )
     else:
         text = f"{tag} · **{reward.get('icon', '🎁')} {reward.get('name', 'Premio')}** · un admin te lo dará"
@@ -602,7 +603,7 @@ def _roulette_result_text(cfg: dict[str, Any], reward: dict[str, Any], pity_adde
     return text
 
 
-async def _play(interaction: discord.Interaction, message: discord.Message, session: Session, animation: art.Animation, gif_name: str) -> None:
+async def _play(interaction: discord.Interaction, message: discord.Message, session: Session, animation: anim.Animation, gif_name: str) -> None:
     """Pone el GIF en la pantalla, espera a que termine y deja la imagen final."""
     session.screen = (gif_name, animation.gif)
     await message.edit(view=build_banner_view(interaction.guild, _store(interaction.client), session), attachments=await _screen_files(session))  # type: ignore[arg-type]
@@ -655,8 +656,8 @@ async def _double(interaction: discord.Interaction, message: discord.Message, se
     cfg = store.config(guild.id)
     if not flip:
         _, amount = store.settle_double(guild.id, interaction.user.id, flip=False)
-        session.last = f"**Doble o nada** · cobras **+{amount}p**"
-        store.add_history(guild.id, interaction.user.id, "reel", f"Doble o nada · cobra {amount}p")
+        session.last = f"**Doble o nada** · cobras **+{amount} ec**"
+        store.add_history(guild.id, interaction.user.id, "reel", f"Doble o nada · cobra {amount} ec")
         await interaction.response.edit_message(view=build_banner_view(guild, store, session))
         return
     session.busy = True
@@ -665,8 +666,8 @@ async def _double(interaction: discord.Interaction, message: discord.Message, se
         won, amount = store.settle_double(guild.id, interaction.user.id, flip=True)
         animation = await anim_cache.coin(guild.id, cfg, won)
         await _play(interaction, message, session, animation, "moneda.gif")
-        session.last = f"**Doble o nada** · {'¡doble!' if won else 'te quedas el mínimo'} **+{amount}p**"
-        store.add_history(guild.id, interaction.user.id, "reel", f"Doble o nada · {'¡doble! ' if won else 'mínimo '}{amount}p")
+        session.last = f"**Doble o nada** · {'¡doble!' if won else 'te quedas el mínimo'} **+{amount} ec**"
+        store.add_history(guild.id, interaction.user.id, "reel", f"Doble o nada · {'¡doble! ' if won else 'mínimo '}{amount} ec")
     finally:
         session.busy = False
         session.touched = time.monotonic()
@@ -698,16 +699,16 @@ async def _casino(interaction: discord.Interaction, message: discord.Message, se
         number, landed = result["number"], result["color"]
         head = f"{CASINO_DOTS[landed]} **{number} · {CASINO_LABELS[landed]}**"
         if result["won"]:
-            session.last = f"{head} · ganas **+{result['payout']}p**"
+            session.last = f"{head} · ganas **+{result['payout']} ec**"
         else:
-            session.last = f"{head} · pierdes {result['amount']}p"
-        session.last += f"\n-# Apostaste {result['amount']}p a {CASINO_LABELS[color].lower()}"
-        outcome = f"gana {result['payout']}p" if result["won"] else f"pierde {result['amount']}p"
-        store.add_history(guild.id, interaction.user.id, "casino", f"{CASINO_DOTS[landed]} {number} · {result['amount']}p a {CASINO_LABELS[color].lower()} · {outcome}")
+            session.last = f"{head} · pierdes {result['amount']} ec"
+        session.last += f"\n-# Apostaste {result['amount']} ec a {CASINO_LABELS[color].lower()}"
+        outcome = f"gana {result['payout']} ec" if result["won"] else f"pierde {result['amount']} ec"
+        store.add_history(guild.id, interaction.user.id, "casino", f"{CASINO_DOTS[landed]} {number} · {result['amount']} ec a {CASINO_LABELS[color].lower()} · {outcome}")
         if pity_added:
             session.last += f" · +{gp_fmt(pity_added)} de pity en el gacha por apostar hoy"
         if result["won"] and color == "green":
-            await _announce(message.channel, f"🟢 <@{interaction.user.id}> ha acertado el verde en la ruleta: **+{result['payout']}p**.", interaction.user.id)
+            await _announce(message.channel, f"🟢 <@{interaction.user.id}> ha acertado el verde en la ruleta: **+{result['payout']} ec**.", interaction.user.id)
     finally:
         session.busy = False
         session.touched = time.monotonic()
@@ -723,7 +724,7 @@ async def _pull(interaction: discord.Interaction, message: discord.Message, sess
         await _ephemeral(interaction, "Espera a que termine la tirada.")
         return
     if not store.take_token(guild.id, interaction.user.id, "g"):
-        await _ephemeral(interaction, f"No te quedan tiradas de gacha. Compra 1 ({gp.PULL_PRICE}p) o {gp.PACK_SIZE} ({gp.PACK_PRICE}p).")
+        await _ephemeral(interaction, f"No te quedan tiradas de gacha. Compra 1 ({gp.PULL_PRICE} ec) o {gp.PACK_SIZE} ({gp.PACK_PRICE} ec).")
         return
     session.busy, session.last = True, None
     await interaction.response.edit_message(view=build_banner_view(guild, store, session))
@@ -732,14 +733,14 @@ async def _pull(interaction: discord.Interaction, message: discord.Message, sess
         cfg = result["config"]
         animation = await anim_cache.star(guild.id, cfg, result["rarity"], result["name"])
         await _play(interaction, message, session, animation, "gacha.gif")
-        coins = f" · +{result['coins']}p" if result["coins"] else ""
+        coins = f" · +{result['coins']} ec" if result["coins"] else ""
         session.last = f"{_rarity_tag(cfg, result['rarity'])} · **{result['icon']} {result['name']}**{coins}"
         store.add_history(guild.id, interaction.user.id, "gacha", f"{result['icon']} {result['name']} · {gp.rarity(cfg, result['rarity'])['name']}")
         if result.get("cosmetic"):
             if result.get("new"):
                 session.last += "\n-# ¡Nuevo cosmético! Equípalo con **Personalizar** en `.nachapon profile`."
             else:
-                session.last += "\n-# Ya lo tenías: se convierte en monedas."
+                session.last += "\n-# Ya lo tenías: se convierte en ecos."
         if result["rarity"] == gp.DEST_ID:
             session.last += "\n-# ¡Destacado! Ya sales en el banner."
             await _grant_banner_role(guild, interaction.user, cfg)
@@ -776,7 +777,8 @@ async def _grant_banner_role(guild: discord.Guild, member: discord.abc.User, cfg
 
 def _parse_int(text: str) -> int | None:
     try:
-        return int(text.strip().lower().rstrip("p").strip())
+        # Acepta «50», «50 ec», «50 ecos» y el antiguo «50p».
+        return int(re.sub(r"\s*(ecos?|ec|p)\s*$", "", text.strip().lower()))
     except ValueError:
         return None
 
@@ -788,7 +790,7 @@ class CasinoBetModal(discord.ui.Modal, title="Apuesta de la ruleta"):
         self.amount_input = discord.ui.TextInput(max_length=5, default=str(session.bet), placeholder="25")
         self.add_item(discord.ui.Label(
             text="¿Cuánto quieres apostar?",
-            description=f"Tienes {coins}p. De 1 a {gp.CASINO_MAX_BET}p por tirada.",
+            description=f"Tienes {coins} ec. De 1 a {gp.CASINO_MAX_BET} ec por tirada.",
             component=self.amount_input,
         ))
 
@@ -815,9 +817,9 @@ class BuyModal(discord.ui.Modal, title="Comprar tiradas"):
         super().__init__(timeout=300)
         self.banner, self.session, self.kind = banner, session, kind
         if kind == "r":
-            price = f"{cfg['spin_price']}p cada una."
+            price = f"{cfg['spin_price']} ec cada una."
         else:
-            price = f"{gp.PULL_PRICE}p cada una; cada {gp.PACK_SIZE} cuestan {gp.PACK_PRICE}p."
+            price = f"{gp.PULL_PRICE} ec cada una; cada {gp.PACK_SIZE} cuestan {gp.PACK_PRICE} ec."
         self.amount_input = discord.ui.TextInput(max_length=3, default="1")
         self.add_item(discord.ui.Label(
             text=f"¿Cuántas tiradas de {'cinta' if kind == 'r' else 'gacha'}?",
@@ -986,9 +988,9 @@ class CommandsView(discord.ui.LayoutView):
         box.add_item(discord.ui.TextDisplay("## ¿Qué quieres hacer?"))
         _gap(box, line=True, large=True)
         entries = [
-            ("👤 Tu perfil", "Tus monedas y lo que llevas puesto", "Abrir", self._profile, GREY_BUTTON),
+            ("👤 Tu perfil", "Tus ecos y lo que llevas puesto", "Abrir", self._profile, GREY_BUTTON),
             ("🎰 Ruleta", "Rojo o negro ×2, verde ×36", "Jugar", self._turn("casino"), GREY_BUTTON),
-            ("🎞️ Cinta", f"{cfg['spin_price']}p la tirada · la primera del día gratis", "Jugar", self._turn("reel"), GREY_BUTTON),
+            ("🎞️ Cinta", f"{cfg['spin_price']} ec la tirada · la primera del día gratis", "Jugar", self._turn("reel"), GREY_BUTTON),
             ("✦ Gacha", "Cosméticos y el premio destacado", "Jugar", self._turn("gacha"), discord.ButtonStyle.primary),
             ("🎲 Apuestas", "Las que están abiertas ahora", "Ver", self._bets, GREY_BUTTON),
         ]
@@ -1039,7 +1041,7 @@ def build_bets_view(guild: discord.Guild, store: gp.GachaponStore) -> discord.ui
             button: discord.ui.Button = discord.ui.Button(label="Ver", url=url)
         else:
             button = discord.ui.Button(label="Ver", disabled=True)
-        box.add_item(_row(_clip(bet["title"], 80), f"Bote {pot}p · {state}", button))
+        box.add_item(_row(_clip(bet["title"], 80), f"Bote {pot} ec · {state}", button))
     if len(bets) > 7:
         _gap(box, large=True)
         box.add_item(discord.ui.TextDisplay(f"-# Y {len(bets) - 7} más."))
@@ -1074,7 +1076,7 @@ def build_bet_view(bet: dict[str, Any]) -> discord.ui.LayoutView:
     view = discord.ui.LayoutView(timeout=None)
     box = discord.ui.Container(accent_color=color)
     when = f" · cierra <t:{bet['deadline']}:R>" if bet["state"] == "open" else ""
-    box.add_item(discord.ui.TextDisplay(f"### {_clip(bet['title'], 200)}\n-# {label} · la abrió <@{bet['creator_id']}>{when} · bote **{total}p**"))
+    box.add_item(discord.ui.TextDisplay(f"### {_clip(bet['title'], 200)}\n-# {label} · la abrió <@{bet['creator_id']}>{when} · bote **{total} ec**"))
     box.add_item(discord.ui.Separator(spacing=discord.SeparatorSpacing.small))
     lines = []
     for index, option in enumerate(bet["options"]):
@@ -1082,7 +1084,7 @@ def build_bet_view(bet: dict[str, Any]) -> discord.ui.LayoutView:
         mult = f"×{total / pools[index]:.2f}".replace(".", ",") if pools[index] else "—"
         won = bet["state"] in ("review", "paid") and bet.get("winner") == index
         mark = "✅ " if won else ""
-        lines.append(f"{mark}**{_clip(option, 40)}** · `{pools[index]}p` · {mult}\n`{_bar(share)}`")
+        lines.append(f"{mark}**{_clip(option, 40)}** · `{pools[index]} ec` · {mult}\n`{_bar(share)}`")
     box.add_item(discord.ui.TextDisplay("\n".join(lines)))
     state = bet["state"]
     if state == "open":
@@ -1093,7 +1095,7 @@ def build_bet_view(bet: dict[str, Any]) -> discord.ui.LayoutView:
         note = "🔒 **Bloqueada por reportes.** El bote está congelado hasta que un admin la revise."
     elif state == "paid":
         winners = sorted(bet.get("payouts", {}).items(), key=lambda x: -x[1])[:6]
-        note = "Pagada: " + (", ".join(f"<@{uid}> +{amount}p" for uid, amount in winners) if winners else "nadie había apostado.")
+        note = "Pagada: " + (", ".join(f"<@{uid}> +{amount} ec" for uid, amount in winners) if winners else "nadie había apostado.")
     else:
         note = "-# Se ha devuelto lo apostado a cada persona."
     box.add_item(discord.ui.TextDisplay(note))
@@ -1192,7 +1194,7 @@ async def on_bet_button(interaction: discord.Interaction, action: str, bet_id: i
         if user.id != bet["creator_id"]:
             await _ephemeral(interaction, "Solo quien abrió la apuesta puede cancelarla.")
             return
-        view = ConfirmView(user.id, title="Cancelar apuesta", body=f"**{_clip(bet['title'], 120)}**", rows=[("Bote", f"{sum(gp.bet_pools(bet))}p"), ("Se devuelve", "a cada persona lo suyo")], confirm_label="Cancelar apuesta", color=RED, note="")
+        view = ConfirmView(user.id, title="Cancelar apuesta", body=f"**{_clip(bet['title'], 120)}**", rows=[("Bote", f"{sum(gp.bet_pools(bet))} ec"), ("Se devuelve", "a cada persona lo suyo")], confirm_label="Cancelar apuesta", color=RED, note="")
 
         async def _do(button_interaction: discord.Interaction) -> None:
             error = store.cancel_bet(guild.id, bet_id, button_interaction.user.id)
@@ -1290,15 +1292,14 @@ class BetAmountModal(discord.ui.Modal, title="Apostar"):
         super().__init__(timeout=300)
         self.bet_id, self.option = bet_id, option
         self.amount_input = discord.ui.TextInput(max_length=7, placeholder="50")
-        self.add_item(discord.ui.Label(text=f"Cuánto a «{_clip(option_name, 30)}»", description=f"Tienes {coins}p.", component=self.amount_input))
+        self.add_item(discord.ui.Label(text=f"Cuánto a «{_clip(option_name, 30)}»", description=f"Tienes {coins} ec.", component=self.amount_input))
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         guild = interaction.guild
         if guild is None:
             return
-        try:
-            amount = int(self.amount_input.value.strip().rstrip("pP"))
-        except ValueError:
+        amount = _parse_int(self.amount_input.value)
+        if amount is None:
             await _ephemeral(interaction, "Escribe un número, por ejemplo 50.")
             return
         store = _store(interaction.client)
@@ -1308,7 +1309,7 @@ class BetAmountModal(discord.ui.Modal, title="Apostar"):
             return
         pity = store.claim_daily_pity(guild.id, interaction.user.id)
         extra = f"\n-# +{gp_fmt(pity)} de pity en el gacha por apostar hoy" if pity else ""
-        await _ephemeral(interaction, f"✅ Apostados **{amount}p**.{extra}")
+        await _ephemeral(interaction, f"✅ Apostados **{amount} ec**.{extra}")
         await refresh_bet(interaction.client, guild, self.bet_id)
         schedule_banner_refresh(interaction.client, guild.id)
 
@@ -1352,7 +1353,7 @@ async def render_profile_png(bot: discord.Client, guild: discord.Guild, member: 
         name=member.display_name,
         avatar=avatar,
         stats=(
-            ("Monedas", f"{user['coins']:,}p".replace(",", ".")),
+            ("Ecos", f"{user['coins']:,} ec".replace(",", ".")),
             ("Horas en VC", f"{user['vc_minutes'] // 60:,} h".replace(",", ".")),
             ("Pity", f"{gp_fmt(user['pity'])}/{cfg['hard_pity']}"),
             ("Destacados", str(user["won_banner"])),
@@ -1492,7 +1493,7 @@ def build_inventory_view(store: gp.GachaponStore, guild_id: int, user_id: int, n
     box = discord.ui.Container(accent_color=BLURPLE)
     box.add_item(discord.ui.TextDisplay(
         f"## 🎒 Inventario de {_clip(name, 60)}\n"
-        f"-# {user['coins']}p · {user['g_tokens']} tiradas de gacha · {user['r_tokens']} de cinta"
+        f"-# {user['coins']} ec · {user['g_tokens']} tiradas de gacha · {user['r_tokens']} de cinta"
     ))
     _gap(box, line=True, large=True)
     for index, (slot, label) in enumerate(gp.SLOTS):
@@ -1519,7 +1520,7 @@ def build_rules_view(cfg: dict[str, Any]) -> discord.ui.LayoutView:
     _gap(box, line=True, large=True)
 
     # Gacha: una línea por rareza, de la más rara a la más común.
-    lines = [f"### ✦ Gacha\n-# {gp.PULL_PRICE}p la tirada · {gp.PACK_SIZE} por {gp.PACK_PRICE}p"]
+    lines = [f"### ✦ Gacha\n-# {gp.PULL_PRICE} ec la tirada · {gp.PACK_SIZE} por {gp.PACK_PRICE} ec"]
     lines.append(f"✦ **{_clip(cfg['banner_name'], 60)}** · {gp.one_in(gp.base_chance(cfg))}")
     for item in reversed(cfg["rarities"]):
         chance = gp.gacha_rarity_chance(cfg, item["id"])
@@ -1541,15 +1542,15 @@ def build_rules_view(cfg: dict[str, Any]) -> discord.ui.LayoutView:
     looks_chance = sum(gp.item_chance(cfg, r["id"], "cosmetic") for r in cfg["rarities"])
     if looks_chance > 0:
         _gap(box)
-        repeated = " · ".join(f"{_dot(r['color'])} {gp.duplicate_coins(cfg, r['id'])}p" for r in cfg["rarities"])
+        repeated = " · ".join(f"{_dot(r['color'])} {gp.duplicate_coins(cfg, r['id'])} ec" for r in cfg["rarities"])
         box.add_item(discord.ui.TextDisplay(
-            f"🎨 **Cosméticos** para tu perfil · {gp.one_in(looks_chance)}\n-# Si ya lo tienes, se cambia por monedas: {repeated}"
+            f"🎨 **Cosméticos** para tu perfil · {gp.one_in(looks_chance)}\n-# Si ya lo tienes, se cambia por ecos: {repeated}"
         ))
     _gap(box, line=True, large=True)
 
     # Cinta
     total = gp.roulette_total(cfg)
-    lines = [f"### 🎞️ Cinta\n-# {cfg['spin_price']}p la tirada · la primera del día gratis · nunca sale vacía"]
+    lines = [f"### 🎞️ Cinta\n-# {cfg['spin_price']} ec la tirada · la primera del día gratis · nunca sale vacía"]
     for reward in sorted(cfg["roulette"], key=lambda r: -gp.rarity_level(cfg, r["rarity"])):
         lines.append(f"{_rarity_dot(cfg, reward['rarity'])} {gp.roulette_name(cfg, reward)} · {_pct(max(0, reward['weight']) / total)}")
     box.add_item(discord.ui.TextDisplay("\n".join(lines)))
@@ -1559,15 +1560,15 @@ def build_rules_view(cfg: dict[str, Any]) -> discord.ui.LayoutView:
     slots = len(gp.CASINO_WHEEL)
     reds = len(gp.CASINO_RED)
     box.add_item(discord.ui.TextDisplay(
-        f"### 🎰 Ruleta\n-# Apuestas de 1 a {gp.CASINO_MAX_BET}p, la cantidad que quieras\n"
+        f"### 🎰 Ruleta\n-# Apuestas de 1 a {gp.CASINO_MAX_BET} ec, la cantidad que quieras\n"
         f"🔴 Rojo o ⚫ negro · paga **×2** · sale el {_pct(reds / slots)}\n"
         f"🟢 Verde · paga **×{gp.CASINO_GREEN_MULT}** · sale el {_pct(1 / slots)}"
     ))
     _gap(box, line=True, large=True)
 
-    # Monedas y apuestas
+    # Ecos y apuestas
     box.add_item(discord.ui.TextDisplay(
-        f"### 🪙 Monedas\n{cfg['coins_per_hour']}p por hora en VC, con al menos otra persona y sin ensordecer."
+        f"### 🪙 Ecos\n{cfg['coins_per_hour']} ec por hora en VC, con al menos otra persona y sin ensordecer."
     ))
     _gap(box)
     box.add_item(discord.ui.TextDisplay(
@@ -1588,9 +1589,9 @@ SECTIONS = (
     ("cinta", "🎞️ Cinta", "Premios de la cinta y cuánto salen"),
     ("cosmeticos", "🎨 Cosméticos", "Marcos, fondos, colores y títulos"),
     ("rarezas", "⭐ Rarezas", "Colores y cuánto sale cada una"),
-    ("economia", "🪙 Monedas y apuestas", "Monedas por hora, precios y reportes"),
+    ("economia", "🪙 Ecos y apuestas", "Ecos por hora, precios y reportes"),
 )
-KIND_LABELS = {"coins": "Monedas", "spins": "Tiradas de cinta", "gacha": "Tiradas de gacha", "don": "Doble o nada", "item": "Premio especial"}
+KIND_LABELS = {"coins": "Ecos", "spins": "Tiradas de cinta", "gacha": "Tiradas de gacha", "don": "Doble o nada", "item": "Premio especial"}
 PAGE_SIZE = 6
 
 
@@ -1765,7 +1766,7 @@ class AdminPanel(discord.ui.LayoutView):
         return gp.item_chance(cfg, prize["rarity"], "prize") / max(1, same)
 
     def _page_gacha(self, box: discord.ui.Container, cfg: dict[str, Any]) -> None:
-        box.add_item(discord.ui.TextDisplay(f"-# {gp.PULL_PRICE}p la tirada · {gp.PACK_SIZE} por {gp.PACK_PRICE}p · los cosméticos van en su propia sección"))
+        box.add_item(discord.ui.TextDisplay(f"-# {gp.PULL_PRICE} ec la tirada · {gp.PACK_SIZE} por {gp.PACK_PRICE} ec · los cosméticos van en su propia sección"))
         _gap(box)
         prizes = sorted(cfg["gacha"], key=lambda g: -gp.rarity_level(cfg, g["rarity"]))
         rows = []
@@ -1784,7 +1785,7 @@ class AdminPanel(discord.ui.LayoutView):
             f"Sale · **{_often(self._prize_chance(cfg, prize))}**",
         ]
         if prize.get("coins"):
-            lines.append(f"Da · **{prize['coins']}p**")
+            lines.append(f"Da · **{prize['coins']} ec**")
         buttons = [
             _action("Editar", self._gacha_modal(self.detail), discord.ButtonStyle.primary),
             _action("Borrar", self._delete("gacha"), discord.ButtonStyle.danger),
@@ -1792,7 +1793,7 @@ class AdminPanel(discord.ui.LayoutView):
         return self._card(box, f"{prize.get('icon', '🎁')} {_clip(prize['name'], 80)}", lines, buttons, "Los premios de una misma rareza salen igual de a menudo.")
 
     def _page_cinta(self, box: discord.ui.Container, cfg: dict[str, Any]) -> None:
-        box.add_item(discord.ui.TextDisplay(f"-# {cfg['spin_price']}p la tirada · la primera del día gratis · nunca sale vacía"))
+        box.add_item(discord.ui.TextDisplay(f"-# {cfg['spin_price']} ec la tirada · la primera del día gratis · nunca sale vacía"))
         _gap(box)
         total = gp.roulette_total(cfg)
         rewards = sorted(cfg["roulette"], key=lambda r: -gp.rarity_level(cfg, r["rarity"]))
@@ -1916,14 +1917,14 @@ class AdminPanel(discord.ui.LayoutView):
 
     def _page_economia(self, box: discord.ui.Container, cfg: dict[str, Any]) -> None:
         self._rows(box, [
-            ("🪙 Monedas por hora en VC", f"{cfg['coins_per_hour']}p · con al menos otra persona y sin ensordecer", _action("Editar", self._edit_economy)),
-            ("🎞️ Precio de la cinta", f"{cfg['spin_price']}p la tirada", _action("Editar", self._edit_economy)),
+            ("🪙 Ecos por hora en VC", f"{cfg['coins_per_hour']} ec · con al menos otra persona y sin ensordecer", _action("Editar", self._edit_economy)),
+            ("🎞️ Precio de la cinta", f"{cfg['spin_price']} ec la tirada", _action("Editar", self._edit_economy)),
             ("⚑ Reportes para congelar una apuesta", f"{cfg['reports_to_freeze']} reportes", _action("Editar", self._edit_economy)),
         ])
         _gap(box, line=True, large=True)
         box.add_item(discord.ui.TextDisplay(
-            f"-# El gacha cuesta siempre {gp.PULL_PRICE}p, o {gp.PACK_SIZE} por {gp.PACK_PRICE}p.\n"
-            "-# Monedas a mano: `.nachapon coins @persona +50` (también - o =)."
+            f"-# El gacha cuesta siempre {gp.PULL_PRICE} ec, o {gp.PACK_SIZE} por {gp.PACK_PRICE} ec.\n"
+            "-# Ecos a mano: `.nachapon coins @persona +50` (también - o =)."
         ))
 
     # acciones ---------------------------------------------------------------
@@ -1988,7 +1989,7 @@ class AdminPanel(discord.ui.LayoutView):
     async def _edit_economy(self, interaction: discord.Interaction) -> None:
         cfg = self.store.config(self.guild.id)
         fields = {
-            "rate": ("Monedas por hora en VC", str(cfg["coins_per_hour"]), 4),
+            "rate": ("Ecos por hora en VC", str(cfg["coins_per_hour"]), 4),
             "spin": ("Precio de la cinta", str(cfg["spin_price"]), 5),
             "reports": ("Reportes para congelar una apuesta", str(cfg["reports_to_freeze"]), 2),
         }
@@ -1999,11 +2000,11 @@ class AdminPanel(discord.ui.LayoutView):
             except ValueError:
                 return "Todo tienen que ser números enteros."
             if not 1 <= rate <= 1000 or not 1 <= spin <= 100000 or not 1 <= reports <= 20:
-                return "Monedas por hora de 1 a 1000, precio de 1 a 100000 y reportes de 1 a 20."
+                return "Ecos por hora de 1 a 1000, precio de 1 a 100000 y reportes de 1 a 20."
             self.store.update_config(self.guild.id, coins_per_hour=rate, spin_price=spin, reports_to_freeze=reports)
             return None
 
-        await interaction.response.send_modal(FormModal("Monedas y apuestas", fields, _save, self))
+        await interaction.response.send_modal(FormModal("Ecos y apuestas", fields, _save, self))
 
     def _rarity_modal(self, rarity_id: str | None) -> Any:
         async def _cb(interaction: discord.Interaction) -> None:
@@ -2057,7 +2058,7 @@ class AdminPanel(discord.ui.LayoutView):
             fields = {
                 "name": ("Nombre", current["name"] if current else "", 60),
                 "icon": ("Emoji", current.get("icon", "🎁") if current else "🎁", 8),
-                "coins": ("Monedas que da (0 si es otra cosa)", str(current.get("coins", 0)) if current else "0", 6),
+                "coins": ("Ecos que da (0 si es otra cosa)", str(current.get("coins", 0)) if current else "0", 6),
             }
             rarities = [(r["id"], r["name"]) for r in cfg["rarities"]]
 
@@ -2065,11 +2066,11 @@ class AdminPanel(discord.ui.LayoutView):
                 try:
                     coins = int(modal.value("coins") or 0)
                 except ValueError:
-                    return "Las monedas tienen que ser un número entero."
+                    return "Los ecos tienen que ser un número entero."
                 if not modal.value("name"):
                     return "Ponle un nombre al premio."
                 if coins < 0:
-                    return "Las monedas no pueden ser negativas."
+                    return "Los ecos no pueden ser negativos."
                 data = {"rarity": modal.choice("rarity"), "icon": modal.value("icon") or "🎁", "name": modal.value("name"), "coins": coins}
                 return self.store.save_reward(self.guild.id, "gacha", int(reward_id) if reward_id else None, data)
 
@@ -2346,7 +2347,7 @@ def register_gachapon_commands(bot: commands.Bot, noah_group: commands.Group) ->
     @tasks.loop(seconds=60)
     async def gachapon_tick() -> None:
         store = _store(bot)
-        # Monedas: un minuto para cada persona en un canal con al menos otra persona.
+        # Ecos: un minuto para cada persona en un canal con al menos otra persona.
         for guild_id, rooms in _voice_rooms(bot).items():
             earners = [member for members in rooms if len(members) >= 2 for member in members]
             if earners:
@@ -2442,10 +2443,10 @@ def register_gachapon_commands(bot: commands.Bot, noah_group: commands.Group) ->
         if ctx.guild is None:
             return
         rows = _store(bot).top(ctx.guild.id, 10)
-        lines = [f"`#{i}` <@{uid}> · **{coins}p**" for i, (uid, coins) in enumerate(rows, start=1)] or ["Nadie tiene monedas todavía."]
+        lines = [f"`#{i}` <@{uid}> · **{coins} ec**" for i, (uid, coins) in enumerate(rows, start=1)] or ["Nadie tiene ecos todavía."]
         view = discord.ui.LayoutView(timeout=None)
         box = discord.ui.Container(accent_color=AMBER)
-        box.add_item(discord.ui.TextDisplay("### Top de monedas\n" + "\n".join(lines)))
+        box.add_item(discord.ui.TextDisplay("### Top de ecos\n" + "\n".join(lines)))
         view.add_item(box)
         await ctx.send(view=view, allowed_mentions=NO_MENTIONS)
 
@@ -2463,10 +2464,10 @@ def register_gachapon_commands(bot: commands.Bot, noah_group: commands.Group) ->
         view = ConfirmView(
             ctx.author.id,
             title="🪙 Confirmar envío",
-            body=f"**{amount}p** para {member.mention}",
-            rows=[("Tienes", f"{coins}p"), ("Te quedan", f"{coins - amount}p") if coins >= amount else ("Te faltan", f"{amount - coins}p")],
+            body=f"**{amount} ec** para {member.mention}",
+            rows=[("Tienes", f"{coins} ec"), ("Te quedan", f"{coins - amount} ec") if coins >= amount else ("Te faltan", f"{amount - coins} ec")],
             note="No se envía nada hasta que confirmes.",
-            confirm_label=f"Enviar ({amount}p)",
+            confirm_label=f"Enviar ({amount} ec)",
             can_confirm=coins >= amount,
         )
         guild = ctx.guild
@@ -2476,24 +2477,24 @@ def register_gachapon_commands(bot: commands.Bot, noah_group: commands.Group) ->
             if error:
                 await interaction.response.edit_message(view=ConfirmView.result(f"❌ {error}", RED), allowed_mentions=NO_MENTIONS)
                 return
-            await interaction.response.edit_message(view=ConfirmView.result(f"✅ <@{interaction.user.id}> le ha pasado **{amount}p** a {member.mention}.", GREEN), allowed_mentions=NO_MENTIONS)
+            await interaction.response.edit_message(view=ConfirmView.result(f"✅ <@{interaction.user.id}> le ha pasado **{amount} ec** a {member.mention}.", GREEN), allowed_mentions=NO_MENTIONS)
 
         view.on_confirm = _do
         await ctx.send(view=view, allowed_mentions=NO_MENTIONS)
 
     async def coins(ctx: commands.Context, member: discord.Member | None = None, change: str | None = None) -> None:
-        """Ajuste manual de monedas (solo admins): +50 suma, -20 resta, =300 fija."""
+        """Ajuste manual de ecos (solo admins): +50 suma, -20 resta, =300 fija."""
         if ctx.guild is None:
             return
         if not _is_admin(ctx.author):
-            await ctx.send("❌ Solo los admins pueden ajustar monedas.")
+            await ctx.send("❌ Solo los admins pueden ajustar ecos.")
             return
         store = _store(bot)
         if member is None:
             await ctx.send("Usa `.nachapon coins @persona +50`, `-20` o `=300`. Sin cantidad, te digo su saldo.")
             return
         if change is None:
-            await ctx.send(f"{member.mention} tiene **{store.user(ctx.guild.id, member.id)['coins']}p**.", allowed_mentions=NO_MENTIONS)
+            await ctx.send(f"{member.mention} tiene **{store.user(ctx.guild.id, member.id)['coins']} ec**.", allowed_mentions=NO_MENTIONS)
             return
         match = re.fullmatch(r"([+\-=]?)\s*(\d{1,9})p?", change.strip())
         if match is None:
@@ -2502,10 +2503,10 @@ def register_gachapon_commands(bot: commands.Bot, noah_group: commands.Group) ->
         op = match[1] or "+"
         before, after = store.adjust_coins(ctx.guild.id, member.id, op, int(match[2]))
         diff = after - before
-        log.info("Ajuste de monedas en %s: %s cambia a %s de %s a %s", ctx.guild.id, ctx.author.id, member.id, before, after)
+        log.info("Ajuste de ecos en %s: %s cambia a %s de %s a %s", ctx.guild.id, ctx.author.id, member.id, before, after)
         await ctx.send(
-            f"🛠️ {ctx.author.mention} ha ajustado las monedas de {member.mention}: "
-            f"{before}p → **{after}p** ({'+' if diff >= 0 else ''}{diff}p).",
+            f"🛠️ {ctx.author.mention} ha ajustado los ecos de {member.mention}: "
+            f"{before} ec → **{after} ec** ({'+' if diff >= 0 else ''}{diff} ec).",
             allowed_mentions=NO_MENTIONS,
         )
 
