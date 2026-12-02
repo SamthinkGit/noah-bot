@@ -35,6 +35,7 @@ from noah_bot.modules import gachapon_anim as anim
 from noah_bot.modules import gachapon_art as art
 from noah_bot.modules.gachapon_cache import AnimationCache
 from noah_bot.modules import gachapon_profile as gpro
+from noah_bot.modules import gachapon_rewards as rw
 from noah_bot.modules.bot_context import get_bot_context
 from noah_bot.modules.help_ui import HelpEntry, HelpModule, HelpSection, register_help, send_help
 
@@ -71,7 +72,10 @@ HELP = register_help(
                     HelpEntry(".noah gachapon roulette", "Saca el banner y coge el turno de ruleta de casino."),
                     HelpEntry(".noah gachapon reel", "Saca el banner y coge el turno de cinta."),
                     HelpEntry(".noah gachapon gacha", "Saca el banner y coge el turno de gacha."),
-                    HelpEntry(".noah gachapon profile [@usuario]", "Tu perfil en imagen. Con Personalizar equipas los cosméticos que te han salido."),
+                    HelpEntry(
+                        ".noah gachapon profile [@usuario]",
+                        "Tu perfil en imagen. Con Personalizar equipas cosméticos y con Recompensas canjeas tus misiones.",
+                    ),
                     HelpEntry(".noah gachapon bets", "Apuestas en marcha, con enlace a cada una."),
                     HelpEntry(".noah gachapon give @usuario <cantidad>", "Pasa ecos a otra persona (pide confirmación)."),
                     HelpEntry(".noah gachapon top", "Quién tiene más ecos."),
@@ -1375,6 +1379,11 @@ def build_profile_view(guild: discord.Guild, store: gp.GachaponStore, member: di
     row = discord.ui.ActionRow()
     row.add_item(ProfileButton("edit", member.id, label="Personalizar", style=discord.ButtonStyle.primary))
     row.add_item(ProfileButton("inv", member.id, label="Inventario", style=discord.ButtonStyle.secondary))
+    ready = store.claimable_rewards(guild.id, member.id)
+    row.add_item(ProfileButton(
+        "rew", member.id, label=f"Recompensas · {ready}" if ready else "Recompensas",
+        style=discord.ButtonStyle.success if ready else discord.ButtonStyle.secondary,
+    ))
     box.add_item(row)
     view = discord.ui.LayoutView(timeout=None)
     view.add_item(box)
@@ -1409,6 +1418,11 @@ class ProfileButton(discord.ui.DynamicItem[discord.ui.Button], template=r"noah:g
                 owner = guild.get_member(self.user_id)
                 name = owner.display_name if owner else _member_name(guild, self.user_id)
                 await interaction.response.send_message(view=build_inventory_view(_store(interaction.client), guild.id, self.user_id, name), ephemeral=True, allowed_mentions=NO_MENTIONS)
+                return
+            if self.action == "rew":
+                # Cada uno ve y canjea las suyas, aunque pulse en el perfil de otra persona.
+                own = interaction.message if interaction.user.id == self.user_id else None
+                await interaction.response.send_message(view=RewardsView(interaction.client, guild, interaction.user, own), ephemeral=True)
                 return
             if interaction.user.id != self.user_id:
                 await _ephemeral(interaction, "Solo puedes personalizar tu propio perfil. Sácalo con `.nachapon profile`.")
@@ -1514,6 +1528,126 @@ def build_inventory_view(store: gp.GachaponStore, guild_id: int, user_id: int, n
     return view
 
 
+async def _refresh_profile(bot: discord.Client, guild: discord.Guild, member: discord.abc.User, profile: discord.Message | None) -> None:
+    """Vuelve a dibujar un perfil ya enviado (ecos, botón de recompensas…)."""
+    if profile is None:
+        return
+    png = await render_profile_png(bot, guild, member)
+    with suppress(discord.HTTPException):
+        await profile.edit(
+            view=build_profile_view(guild, _store(bot), member),
+            attachments=[discord.File(io.BytesIO(png), filename=PROFILE_FILE)],
+            allowed_mentions=NO_MENTIONS,
+        )
+
+
+def _amount(value: int, unit: str) -> str:
+    return f"{value:,}".replace(",", ".") + (f" {unit}" if unit else "")
+
+
+class RewardsView(discord.ui.LayoutView):
+    """Misiones de quien lo abre: se completan solas y aquí se canjean."""
+
+    def __init__(self, bot: discord.Client, guild: discord.Guild, member: discord.abc.User, profile: discord.Message | None) -> None:
+        super().__init__(timeout=600)
+        self.bot, self.guild, self.member, self.profile = bot, guild, member, profile
+        self.notice = ""
+        self._build()
+
+    def _row(self, entry: dict[str, Any]) -> discord.ui.Section:
+        head = f"{entry['icon']} **{entry['name']}** · +{entry['reward']} ec"
+        if entry["kind"] == "ladder":
+            head += f"\n-# Nivel {min(entry['step'], entry['steps'])} de {entry['steps']}"
+        if entry["claimed"] and entry["kind"] == "ladder":
+            state = "✅ Todos los niveles canjeados"
+        elif entry["claimed"]:
+            state = "✅ Canjeada hoy"
+        elif entry["ready"]:
+            state = "🎁 Lista para canjear"
+            if entry.get("ready_count", 1) > 1:
+                state += f" · y {entry['ready_count'] - 1} nivel{'es' if entry['ready_count'] > 2 else ''} más"
+        elif entry["goal"] == 1:
+            state = "Pendiente"
+        else:
+            share = entry["progress"] / max(1, entry["goal"])
+            state = f"`{_bar(share, 10)}` {_amount(entry['progress'], '')}/{_amount(entry['goal'], entry['unit'])}"
+        text = f"{head}\n{entry['desc']}\n-# {state}"
+        if entry["claimed"]:
+            button = discord.ui.Button(label="Canjeada", style=GREY_BUTTON, disabled=True)
+        else:
+            button = discord.ui.Button(label="Canjear", style=discord.ButtonStyle.success if entry["ready"] else GREY_BUTTON, disabled=not entry["ready"])
+            button.callback = self._claim(entry["id"])
+        return discord.ui.Section(discord.ui.TextDisplay(text), accessory=button)
+
+    def _build(self) -> None:
+        self.clear_items()
+        store = _store(self.bot)
+        rows = store.rewards(self.guild.id, self.member.id)
+        ready = store.claimable_rewards(self.guild.id, self.member.id)
+        box = discord.ui.Container(accent_color=GREEN if ready else AMBER)
+        box.add_item(discord.ui.TextDisplay(
+            "## 🎯 Recompensas\n-# Se completan solas mientras estás por el server. Pulsa Canjear para cobrarlas."
+        ))
+        if self.notice:
+            box.add_item(discord.ui.TextDisplay(self.notice))
+        for title, kind, note in (
+            ("Diarias", "daily", "Vuelven a las 00:00. Si no las canjeas ese día, se pierden."),
+            ("Metas", "ladder", "Una vez cada nivel. Cuentan también las horas de antes."),
+        ):
+            _gap(box, line=True, large=True)
+            box.add_item(discord.ui.TextDisplay(f"### {title}\n-# {note}"))
+            for index, entry in enumerate(r for r in rows if r["kind"] == kind):
+                if index:
+                    _gap(box)
+                box.add_item(self._row(entry))
+        _gap(box, line=True, large=True)
+        row = discord.ui.ActionRow()
+        claim_all = discord.ui.Button(
+            label=f"Canjear todo ({ready})" if ready else "Nada que canjear",
+            style=discord.ButtonStyle.success if ready else GREY_BUTTON,
+            disabled=not ready,
+        )
+        claim_all.callback = self._claim_all
+        row.add_item(claim_all)
+        box.add_item(row)
+        self.add_item(box)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.member.id:
+            await _ephemeral(interaction, "Esto no es tuyo.")
+            return False
+        return True
+
+    async def _after(self, interaction: discord.Interaction, notice: str, paid: bool) -> None:
+        self.notice = notice
+        self._build()
+        await interaction.response.edit_message(view=self)
+        if paid:
+            log.info("Recompensas en %s: %s %s", self.guild.id, self.member.id, notice)
+            await _refresh_profile(self.bot, self.guild, self.member, self.profile)
+            schedule_banner_refresh(self.bot, self.guild.id)
+
+    def _claim(self, reward_id: str) -> Any:
+        async def _cb(interaction: discord.Interaction) -> None:
+            error, amount = _store(self.bot).claim_reward(self.guild.id, self.member.id, reward_id)
+            if error:
+                await self._after(interaction, f"❌ {error}", False)
+                return
+            coins = _store(self.bot).user(self.guild.id, self.member.id)["coins"]
+            await self._after(interaction, f"🎁 **+{amount} ec** · ahora tienes {_amount(coins, 'ec')}.", True)
+
+        return _cb
+
+    async def _claim_all(self, interaction: discord.Interaction) -> None:
+        count, total = _store(self.bot).claim_all_rewards(self.guild.id, self.member.id)
+        if not count:
+            await self._after(interaction, "No hay nada listo para canjear.", False)
+            return
+        coins = _store(self.bot).user(self.guild.id, self.member.id)["coins"]
+        what = "1 recompensa" if count == 1 else f"{count} recompensas"
+        await self._after(interaction, f"🎁 **+{total} ec** por {what} · ahora tienes {_amount(coins, 'ec')}.", True)
+
+
 def build_rules_view(cfg: dict[str, Any]) -> discord.ui.LayoutView:
     box = discord.ui.Container(accent_color=_color(cfg["banner_color"]))
     box.add_item(discord.ui.TextDisplay("## Cómo funciona"))
@@ -1569,6 +1703,16 @@ def build_rules_view(cfg: dict[str, Any]) -> discord.ui.LayoutView:
     # Ecos y apuestas
     box.add_item(discord.ui.TextDisplay(
         f"### 🪙 Ecos\n{cfg['coins_per_hour']} ec por hora en VC, con al menos otra persona y sin ensordecer."
+    ))
+    _gap(box)
+    dailies = "\n".join(f"{d.icon} **{d.name}** · +{d.reward} ec\n-# {d.desc}" for d in rw.DAILIES)
+    ladders = "\n".join(
+        f"{lad.icon} **{lad.name}** · +{lad.reward} ec por nivel\n-# "
+        + lad.desc.format(goal=" · ".join(_amount(g, '') for g in lad.tiers))
+        for lad in rw.LADDERS
+    )
+    box.add_item(discord.ui.TextDisplay(
+        f"### 🎯 Recompensas\nSe completan solas y se canjean desde tu perfil.\n{dailies}\n{ladders}"
     ))
     _gap(box)
     box.add_item(discord.ui.TextDisplay(
@@ -2376,6 +2520,14 @@ def register_gachapon_commands(bot: commands.Bot, noah_group: commands.Group) ->
     async def gachapon_tick_error(error: BaseException) -> None:
         log.exception("Error en el bucle del gachapon", exc_info=error)
         gachapon_tick.restart()
+
+    @bot.listen("on_message")
+    async def _gachapon_greeting(message: discord.Message) -> None:
+        # Misión «Buenos días»: un saludo por la mañana en cualquier canal.
+        if message.guild is None or message.author.bot or not message.content or message.content.startswith("."):
+            return
+        if rw.is_greeting(message.content):
+            _store(bot).mark_greeting(message.guild.id, message.author.id)
 
     @bot.listen("on_ready")
     async def _gachapon_ready() -> None:

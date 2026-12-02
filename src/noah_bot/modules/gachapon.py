@@ -6,6 +6,8 @@ Todo se guarda en `gachapon.json`, por servidor:
   Lo edita el admin desde el panel y cualquiera puede verlo con `.noah gachapon rules`.
 - `users`: ecos, minutos en VC, pity, tiradas compradas e inventario de cada persona.
 - `bets`: apuestas con su bote, estado y reportes.
+- Recompensas (misiones) de cada persona: diarias de hoy (`daily`), escalones canjeados
+  (`claimed`) y el máximo de ecos que ha llegado a tener (`peak`). Ver `gachapon_rewards`.
 - `winners` y `banners`: ganadores del destacado y mensajes de banner publicados.
 
 Aquí no hay nada de Discord: solo datos y reglas, para poder probarlo sin el bot.
@@ -23,6 +25,8 @@ import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+from noah_bot.modules import gachapon_rewards as rw
 
 try:
     from zoneinfo import ZoneInfo
@@ -227,6 +231,9 @@ def _new_user() -> dict[str, Any]:
         "won_banner": 0,
         "cosmetics": [],  # ids conseguidos (los de serie no hace falta guardarlos)
         "equipped": {},  # ranura -> id
+        "peak": 0,  # máximo de ecos que ha tenido a la vez (misión de ahorro)
+        "claimed": [],  # escalones de recompensas ya canjeados
+        "daily": rw.new_daily(),  # misiones diarias de hoy
     }
 
 
@@ -545,6 +552,12 @@ class GachaponStore:
         return state
 
     def _save(self) -> None:
+        # El máximo de ecos de cada uno se apunta aquí: así cuenta venga de donde venga.
+        for guild in self._state["guilds"].values():
+            for user in guild.get("users", {}).values():
+                coins = int(user.get("coins", 0))
+                if coins > int(user.get("peak", 0)):
+                    user["peak"] = coins
         tmp = self._path.with_suffix(self._path.suffix + ".tmp")
         tmp.write_text(json.dumps(self._state, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(tmp, self._path)
@@ -729,9 +742,14 @@ class GachaponStore:
         with self._lock:
             # `carry` cuenta en sesentavos de eco: con enteros, 60 min dan justo `coins_per_hour`.
             rate = int(self._guild(guild_id)["config"]["coins_per_hour"])
+            now = datetime.now(LOCAL_TIMEZONE)
+            rush = rw.in_rush_window(now)
+            today = now.date().isoformat()
             for user_id in user_ids:
                 user = self._user(guild_id, user_id)
                 user["vc_minutes"] += 1
+                if rush:
+                    rw.daily(user, today)["rush"] += 1
                 user["carry"] = int(user["carry"]) + rate
                 whole, user["carry"] = divmod(user["carry"], 60)
                 user["coins"] += whole
@@ -827,6 +845,55 @@ class GachaponStore:
     def _add_inventory(self, user: dict[str, Any], name: str, rarity_id: str) -> None:
         user["inventory"].insert(0, {"name": name, "rarity": rarity_id, "at": int(time.time())})
         del user["inventory"][MAX_INVENTORY:]
+
+    # -- recompensas -----------------------------------------------------------
+
+    def mark_greeting(self, guild_id: int, user_id: int, now: datetime | None = None) -> bool:
+        """Misión «Buenos días». Devuelve True si se acaba de completar."""
+        now = now or datetime.now(LOCAL_TIMEZONE)
+        if not rw.in_greet_window(now):
+            return False
+        with self._lock:
+            state = rw.daily(self._user(guild_id, user_id), now.date().isoformat())
+            if state["greet"]:
+                return False
+            state["greet"] = 1
+            self._save()
+            return True
+
+    def rewards(self, guild_id: int, user_id: int) -> list[dict[str, Any]]:
+        with self._lock:
+            return rw.entries(self._user(guild_id, user_id), today_key())
+
+    def claimable_rewards(self, guild_id: int, user_id: int) -> int:
+        with self._lock:
+            return len(rw.claimable(self._user(guild_id, user_id), today_key()))
+
+    def claim_reward(self, guild_id: int, user_id: int, reward_id: str) -> tuple[str | None, int]:
+        """Canjea una recompensa. Devuelve (error, ecos cobrados)."""
+        with self._lock:
+            user = self._user(guild_id, user_id)
+            error, amount = rw.claim(user, reward_id, today_key())
+            if error is None:
+                user["coins"] += amount
+                self._save()
+            return error, amount
+
+    def claim_all_rewards(self, guild_id: int, user_id: int) -> tuple[int, int]:
+        """Canjea todo lo que esté listo. Devuelve (cuántas, ecos cobrados)."""
+        with self._lock:
+            user = self._user(guild_id, user_id)
+            today = today_key()
+            count = total = 0
+            for reward_id, _amount in rw.claimable(user, today):
+                error, amount = rw.claim(user, reward_id, today)
+                if error is None:
+                    count += 1
+                    total += amount
+            if count:
+                user["coins"] += total
+                self._save()
+            return count, total
 
     # -- ruleta --------------------------------------------------------------
 
