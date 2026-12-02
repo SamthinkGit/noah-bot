@@ -6,8 +6,10 @@ Todo se guarda en `gachapon.json`, por servidor:
   Lo edita el admin desde el panel y cualquiera puede verlo con `.noah gachapon rules`.
 - `users`: ecos, minutos en VC, pity, tiradas compradas e inventario de cada persona.
 - `bets`: apuestas con su bote, estado y reportes.
-- Recompensas (misiones) de cada persona: diarias de hoy (`daily`), escalones canjeados
-  (`claimed`) y el máximo de ecos que ha llegado a tener (`peak`). Ver `gachapon_rewards`.
+- Recompensas (misiones) de cada persona: diarias de hoy (`daily`), rachas de la semana
+  (`weekly`), escalones canjeados (`claimed`) y lo que miden las metas: máximo de ecos a
+  la vez (`peak`), mayor apuesta al rojo (`max_red`) y apuestas abiertas que se pagaron con
+  bastante gente (`bets_hosted`). Ver `gachapon_rewards`.
 - `winners` y `banners`: ganadores del destacado y mensajes de banner publicados.
 
 Aquí no hay nada de Discord: solo datos y reglas, para poder probarlo sin el bot.
@@ -234,6 +236,9 @@ def _new_user() -> dict[str, Any]:
         "peak": 0,  # máximo de ecos que ha tenido a la vez (misión de ahorro)
         "claimed": [],  # escalones de recompensas ya canjeados
         "daily": rw.new_daily(),  # misiones diarias de hoy
+        "weekly": rw.new_weekly(),  # rachas de esta semana
+        "max_red": 0,  # mayor apuesta al rojo en una tirada de la ruleta
+        "bets_hosted": 0,  # apuestas abiertas por esta persona que se pagaron con gente
     }
 
 
@@ -750,6 +755,7 @@ class GachaponStore:
                 user["vc_minutes"] += 1
                 if rush:
                     rw.daily(user, today)["rush"] += 1
+                rw.mark_day(user, today, "vc")
                 user["carry"] = int(user["carry"]) + rate
                 whole, user["carry"] = divmod(user["carry"], 60)
                 user["coins"] += whole
@@ -912,6 +918,7 @@ class GachaponStore:
                     reward = row
                     break
             user = self._user(guild_id, user_id)
+            rw.mark_day(user, today_key(), "play")
             kind = reward["kind"]
             if kind == "coins":
                 user["coins"] += roulette_value(cfg, reward)
@@ -956,6 +963,9 @@ class GachaponStore:
             if user["coins"] < amount:
                 return {"error": f"No tienes {amount} ec. Tienes {user['coins']} ec."}
             user["coins"] -= amount
+            rw.mark_day(user, today_key(), "play")
+            if color == "red":
+                user["max_red"] = max(int(user["max_red"]), amount)
             number = rng.choice(CASINO_WHEEL)
             landed = casino_color(number)
             won = landed == color
@@ -972,6 +982,7 @@ class GachaponStore:
             guild = self._guild(guild_id)
             cfg = guild["config"]
             user = self._user(guild_id, user_id)
+            rw.mark_day(user, today_key(), "play")
             pity = float(user["pity"]) + 1
             result: dict[str, Any]
             if rng.random() < chance_at(cfg, pity) or not gacha_rarities(cfg):
@@ -1224,6 +1235,7 @@ class GachaponStore:
             if user["coins"] < amount:
                 return f"Tienes {user['coins']} ec."
             user["coins"] -= amount
+            rw.mark_day(user, today_key(), "play")
             stakes = bet["stakes"].setdefault(str(user_id), {})
             stakes[str(option)] = int(stakes.get(str(option), 0)) + amount
             self._save()
@@ -1331,6 +1343,9 @@ class GachaponStore:
                         self._user(guild_id, int(uid))["coins"] += amount
                     bet["payouts"] = payouts
                     bet["state"] = "paid"
+                    players = sum(1 for stakes in bet["stakes"].values() if sum(int(v) for v in stakes.values()) > 0)
+                    if players >= rw.BET_PLAYERS:
+                        self._user(guild_id, int(bet["creator_id"]))["bets_hosted"] += 1
                     changed.append(bet)
             if changed:
                 self._save()

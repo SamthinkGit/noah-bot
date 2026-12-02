@@ -1552,14 +1552,17 @@ class RewardsView(discord.ui.LayoutView):
         super().__init__(timeout=600)
         self.bot, self.guild, self.member, self.profile = bot, guild, member, profile
         self.notice = ""
+        self.tab: str | None = None  # None: la primera pestaña con algo listo
         self._build()
 
     def _row(self, entry: dict[str, Any]) -> discord.ui.Section:
         head = f"{entry['icon']} **{entry['name']}** · +{entry['reward']} ec"
-        if entry["kind"] == "ladder":
+        if entry["kind"] != "daily" and entry["steps"] > 1:
             head += f"\n-# Nivel {min(entry['step'], entry['steps'])} de {entry['steps']}"
-        if entry["claimed"] and entry["kind"] == "ladder":
-            state = "✅ Todos los niveles canjeados"
+        if entry["claimed"] and entry["kind"] == "weekly":
+            state = "✅ Todo canjeado esta semana"
+        elif entry["claimed"] and entry["kind"] == "once":
+            state = "✅ Canjeada" if entry["steps"] == 1 else "✅ Todos los niveles canjeados"
         elif entry["claimed"]:
             state = "✅ Canjeada hoy"
         elif entry["ready"]:
@@ -1584,22 +1587,30 @@ class RewardsView(discord.ui.LayoutView):
         store = _store(self.bot)
         rows = store.rewards(self.guild.id, self.member.id)
         ready = store.claimable_rewards(self.guild.id, self.member.id)
+        waiting = {kind: sum(r.get("ready_count", 1) for r in rows if r["kind"] == kind and r["ready"] and not r["claimed"]) for kind, *_ in self.TABS}
+        if self.tab is None:
+            self.tab = next((kind for kind, *_ in self.TABS if waiting[kind]), self.TABS[0][0])
         box = discord.ui.Container(accent_color=GREEN if ready else AMBER)
         box.add_item(discord.ui.TextDisplay(
             "## 🎯 Recompensas\n-# Se completan solas mientras estás por el server. Pulsa Canjear para cobrarlas."
         ))
         if self.notice:
             box.add_item(discord.ui.TextDisplay(self.notice))
-        for title, kind, note in (
-            ("Diarias", "daily", "Vuelven a las 00:00. Si no las canjeas ese día, se pierden."),
-            ("Metas", "ladder", "Una vez cada nivel. Cuentan también las horas de antes."),
-        ):
-            _gap(box, line=True, large=True)
-            box.add_item(discord.ui.TextDisplay(f"### {title}\n-# {note}"))
-            for index, entry in enumerate(r for r in rows if r["kind"] == kind):
-                if index:
-                    _gap(box)
-                box.add_item(self._row(entry))
+        tabs = discord.ui.ActionRow()
+        for kind, label, _note in self.TABS:
+            button = discord.ui.Button(
+                label=f"{label} · {waiting[kind]}" if waiting[kind] else label,
+                style=discord.ButtonStyle.primary if kind == self.tab else GREY_BUTTON,
+            )
+            button.callback = self._open_tab(kind)
+            tabs.add_item(button)
+        box.add_item(tabs)
+        _gap(box, line=True, large=True)
+        note = next(n for kind, _label, n in self.TABS if kind == self.tab)
+        box.add_item(discord.ui.TextDisplay(f"-# {note}"))
+        for entry in (r for r in rows if r["kind"] == self.tab):
+            _gap(box)
+            box.add_item(self._row(entry))
         _gap(box, line=True, large=True)
         row = discord.ui.ActionRow()
         claim_all = discord.ui.Button(
@@ -1612,11 +1623,25 @@ class RewardsView(discord.ui.LayoutView):
         box.add_item(row)
         self.add_item(box)
 
+    TABS = (
+        ("daily", "Diarias", "Vuelven a las 00:00. Si no las canjeas ese día, se pierden."),
+        ("weekly", "Semanales", "Rachas de días seguidos de lunes a domingo. El lunes vuelven a cero."),
+        ("once", "Metas", "Una vez cada nivel. Cuenta también lo que hiciste antes."),
+    )
+
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.member.id:
             await _ephemeral(interaction, "Esto no es tuyo.")
             return False
         return True
+
+    def _open_tab(self, kind: str) -> Any:
+        async def _cb(interaction: discord.Interaction) -> None:
+            self.tab, self.notice = kind, ""
+            self._build()
+            await interaction.response.edit_message(view=self)
+
+        return _cb
 
     async def _after(self, interaction: discord.Interaction, notice: str, paid: bool) -> None:
         self.notice = notice
@@ -1707,7 +1732,7 @@ def build_rules_view(cfg: dict[str, Any]) -> discord.ui.LayoutView:
     _gap(box)
     dailies = "\n".join(f"{d.icon} **{d.name}** · +{d.reward} ec\n-# {d.desc}" for d in rw.DAILIES)
     ladders = "\n".join(
-        f"{lad.icon} **{lad.name}** · +{lad.reward} ec por nivel\n-# "
+        f"{lad.icon} **{lad.name}** · +{lad.reward} ec" + (" por nivel" if len(lad.tiers) > 1 else "") + "\n-# "
         + lad.desc.format(goal=" · ".join(_amount(g, '') for g in lad.tiers))
         for lad in rw.LADDERS
     )
