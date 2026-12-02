@@ -150,6 +150,7 @@ def _default_config() -> dict[str, Any]:
         "spin_price": 3,
         "coins_per_hour": 10,
         "reports_to_freeze": 2,
+        "season_start": None,  # «2026-12-14»: día en que empieza la nueva temporada (lo fija el admin)
         "next_id": 100,
         "version": CONFIG_VERSION,
         "rarities": [
@@ -237,6 +238,7 @@ def _new_user() -> dict[str, Any]:
         "claimed": [],  # escalones de recompensas ya canjeados
         "daily": rw.new_daily(),  # misiones diarias de hoy
         "weekly": rw.new_weekly(),  # rachas de esta semana
+        "season": rw.new_season(),  # misión de nueva temporada
         "max_red": 0,  # mayor apuesta al rojo en una tirada de la ruleta
         "bets_hosted": 0,  # apuestas abiertas por esta persona que se pagaron con gente
     }
@@ -867,19 +869,32 @@ class GachaponStore:
             self._save()
             return True
 
+    def season(self, guild_id: int) -> str | None:
+        """Día en que empieza la nueva temporada («2026-12-14»), o None."""
+        with self._lock:
+            return self._guild(guild_id)["config"].get("season_start") or None
+
+    def set_season(self, guild_id: int, day: str | None) -> None:
+        with self._lock:
+            self._guild(guild_id)["config"]["season_start"] = day
+            self._save()
+
+    def _mark_season(self, guild_id: int, user: dict[str, Any], game: str) -> None:
+        rw.mark_season(user, today_key(), self._guild(guild_id)["config"].get("season_start"), game)
+
     def rewards(self, guild_id: int, user_id: int) -> list[dict[str, Any]]:
         with self._lock:
-            return rw.entries(self._user(guild_id, user_id), today_key())
+            return rw.entries(self._user(guild_id, user_id), today_key(), self.season(guild_id))
 
     def claimable_rewards(self, guild_id: int, user_id: int) -> int:
         with self._lock:
-            return len(rw.claimable(self._user(guild_id, user_id), today_key()))
+            return len(rw.claimable(self._user(guild_id, user_id), today_key(), self.season(guild_id)))
 
     def claim_reward(self, guild_id: int, user_id: int, reward_id: str) -> tuple[str | None, int]:
         """Canjea una recompensa. Devuelve (error, ecos cobrados)."""
         with self._lock:
             user = self._user(guild_id, user_id)
-            error, amount = rw.claim(user, reward_id, today_key())
+            error, amount = rw.claim(user, reward_id, today_key(), self.season(guild_id))
             if error is None:
                 user["coins"] += amount
                 self._save()
@@ -889,10 +904,10 @@ class GachaponStore:
         """Canjea todo lo que esté listo. Devuelve (cuántas, ecos cobrados)."""
         with self._lock:
             user = self._user(guild_id, user_id)
-            today = today_key()
+            today, season = today_key(), self.season(guild_id)
             count = total = 0
-            for reward_id, _amount in rw.claimable(user, today):
-                error, amount = rw.claim(user, reward_id, today)
+            for reward_id, _amount in rw.claimable(user, today, season):
+                error, amount = rw.claim(user, reward_id, today, season)
                 if error is None:
                     count += 1
                     total += amount
@@ -919,6 +934,7 @@ class GachaponStore:
                     break
             user = self._user(guild_id, user_id)
             rw.mark_day(user, today_key(), "play")
+            self._mark_season(guild_id, user, "reel")
             kind = reward["kind"]
             if kind == "coins":
                 user["coins"] += roulette_value(cfg, reward)
@@ -964,6 +980,7 @@ class GachaponStore:
                 return {"error": f"No tienes {amount} ec. Tienes {user['coins']} ec."}
             user["coins"] -= amount
             rw.mark_day(user, today_key(), "play")
+            self._mark_season(guild_id, user, "casino")
             if color == "red":
                 user["max_red"] = max(int(user["max_red"]), amount)
             number = rng.choice(CASINO_WHEEL)
@@ -983,6 +1000,7 @@ class GachaponStore:
             cfg = guild["config"]
             user = self._user(guild_id, user_id)
             rw.mark_day(user, today_key(), "play")
+            self._mark_season(guild_id, user, "gacha")
             pity = float(user["pity"]) + 1
             result: dict[str, Any]
             if rng.random() < chance_at(cfg, pity) or not gacha_rarities(cfg):

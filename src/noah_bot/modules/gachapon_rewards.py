@@ -4,6 +4,9 @@
 - Semanales: rachas de días seguidos dentro de la semana (de lunes a domingo). El lunes
   a las 00:00 vuelven a cero, y lo que no se haya canjeado se pierde.
 - Metas: escalones de una sola vez (horas en VC, ecos ahorrados, cosméticos…).
+- Temporada: el día que empieza la nueva temporada (lo fija el admin con
+  `.nachapon season`), tirar a la ruleta, a la cinta y al gacha. Una vez por temporada;
+  se completa ese día, pero se puede canjear hasta que empiece la siguiente.
 
 Cada escalón se canjea una vez (por semana, en las semanales) y se puede canjear
 cualquiera que ya se haya alcanzado.
@@ -64,6 +67,13 @@ MILESTONES = (
 )
 LADDERS = (*WEEKLIES, *MILESTONES)
 
+SEASON_ID = "season"
+SEASON_ICON = "🌅"
+SEASON_NAME = "Nueva temporada"
+SEASON_REWARD = 100
+SEASON_GAMES = (("casino", "🎰", "Ruleta"), ("reel", "🎞️", "Cinta"), ("gacha", "✦", "Gacha"))
+SEASON_DESC = "El día que empieza la nueva temporada, tira a la ruleta, a la cinta y al gacha."
+
 # «hola», «buenos días», «wenas», «holiii», «días», «good morning»… sin tildes ni mayúsculas.
 GREETING = re.compile(
     r"\b(?:bue+n[oa]?s?\s+dia+s?|bue+na+s+|we+na+s+|hola+s*|holi+s*|ola+s*|dia+s+|bon\s*dia|"
@@ -118,6 +128,10 @@ def new_weekly(week: str | None = None) -> dict[str, Any]:
     return {"week": week, "vc": [], "play": [], "claimed": []}
 
 
+def new_season(season: str | None = None) -> dict[str, Any]:
+    return {"season": season, "played": [], "claimed": False}
+
+
 def daily(user: dict[str, Any], today: str) -> dict[str, Any]:
     """Las diarias de hoy. Si son de otro día, se empieza de cero."""
     state = user.get("daily")
@@ -142,6 +156,56 @@ def mark_day(user: dict[str, Any], today: str, kind: str) -> bool:
         return False
     days.append(today)
     return True
+
+
+def mark_season(user: dict[str, Any], today: str, season: str | None, game: str) -> bool:
+    """Apunta una tirada (`casino`, `reel` o `gacha`) si hoy empieza la temporada. True si es nueva."""
+    if not season or today != season:
+        return False
+    state = user.get("season")
+    if not isinstance(state, dict) or state.get("season") != season:
+        state = user["season"] = new_season(season)
+    if game in state["played"]:
+        return False
+    state["played"].append(game)
+    return True
+
+
+def _season_view(user: dict[str, Any], season: str | None) -> dict[str, Any]:
+    state = user.get("season")
+    return state if isinstance(state, dict) and season and state.get("season") == season else new_season(season)
+
+
+def _season_done(user: dict[str, Any], season: str | None) -> bool:
+    played = _season_view(user, season)["played"]
+    return bool(season) and all(game in played for game, *_ in SEASON_GAMES)
+
+
+def season_label(season: str) -> str:
+    """«2026-12-14» → «14/12/2026»."""
+    return date.fromisoformat(season).strftime("%d/%m/%Y")
+
+
+def _season_entry(user: dict[str, Any], today: str, season: str | None) -> dict[str, Any]:
+    state = _season_view(user, season)
+    played = state["played"] if season else []
+    done = _season_done(user, season)
+    games = " · ".join(f"{icon} {name} {'✅' if game in played else '▫️'}" for game, icon, name in SEASON_GAMES)
+    if not season:
+        note = "Todavía no hay fecha de nueva temporada."
+    elif today < season:
+        note = f"Empieza el {season_label(season)}."
+    elif today > season and not done:
+        note = f"⌛ La temporada empezó el {season_label(season)} y no hiciste las tres tiradas."
+    else:
+        note = ""
+    return {
+        "id": SEASON_ID, "kind": "season", "icon": SEASON_ICON, "name": SEASON_NAME,
+        "desc": f"{SEASON_DESC}\n{games}", "reward": SEASON_REWARD, "goal": len(SEASON_GAMES),
+        "progress": len([g for g, *_ in SEASON_GAMES if g in played]), "unit": "tiradas",
+        "claimed": bool(state["claimed"]) and bool(season), "ready": done and not state["claimed"],
+        "step": 1, "steps": 1, "note": note,
+    }
 
 
 def _daily_view(user: dict[str, Any], today: str) -> dict[str, Any]:
@@ -180,9 +244,9 @@ def tier_id(ladder: Ladder, goal: int) -> str:
     return f"{ladder.id}-{goal}"
 
 
-def entries(user: dict[str, Any], today: str) -> list[dict[str, Any]]:
-    """Una fila por misión diaria y otra por escalera (su siguiente escalón sin canjear).
-    `kind` es «daily», «weekly» u «once». No cambia nada."""
+def entries(user: dict[str, Any], today: str, season: str | None = None) -> list[dict[str, Any]]:
+    """Una fila por misión diaria, otra por escalera (su siguiente escalón sin canjear) y
+    la de temporada. `kind` es «daily», «weekly», «once» o «season». No cambia nada."""
     state = _daily_view(user, today)
     rows: list[dict[str, Any]] = []
     for item in DAILIES:
@@ -205,10 +269,11 @@ def entries(user: dict[str, Any], today: str) -> list[dict[str, Any]]:
             "claimed": not pending, "ready": bool(ready), "ready_count": len(ready),
             "step": len(ladder.tiers) - len(pending) + (1 if pending else 0), "steps": len(ladder.tiers),
         })
+    rows.append(_season_entry(user, today, season))
     return rows
 
 
-def claimable(user: dict[str, Any], today: str) -> list[tuple[str, int]]:
+def claimable(user: dict[str, Any], today: str, season: str | None = None) -> list[tuple[str, int]]:
     """Todo lo que se puede canjear ahora: (id, ecos)."""
     out: list[tuple[str, int]] = []
     state = _daily_view(user, today)
@@ -221,11 +286,21 @@ def claimable(user: dict[str, Any], today: str) -> list[tuple[str, int]]:
         for goal in ladder.tiers:
             if progress >= goal and tier_id(ladder, goal) not in claimed:
                 out.append((tier_id(ladder, goal), ladder.reward))
+    if _season_done(user, season) and not _season_view(user, season)["claimed"]:
+        out.append((SEASON_ID, SEASON_REWARD))
     return out
 
 
-def claim(user: dict[str, Any], reward_id: str, today: str) -> tuple[str | None, int]:
+def claim(user: dict[str, Any], reward_id: str, today: str, season: str | None = None) -> tuple[str | None, int]:
     """Marca como canjeada una recompensa y devuelve (error, ecos). No suma los ecos."""
+    if reward_id == SEASON_ID:
+        if not _season_done(user, season):
+            return "Todavía no la has completado.", 0
+        state = user["season"]
+        if state["claimed"]:
+            return "Ya la has canjeado esta temporada.", 0
+        state["claimed"] = True
+        return None, SEASON_REWARD
     for item in DAILIES:
         if item.id == reward_id:
             state = daily(user, today)

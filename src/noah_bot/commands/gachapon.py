@@ -24,6 +24,7 @@ import re
 import time
 from contextlib import suppress
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 from typing import Any
 
 import discord
@@ -90,6 +91,11 @@ HELP = register_help(
                     HelpEntry(
                         ".noah gachapon coins @usuario [+50|-20|=300]",
                         "Ajusta a mano los ecos de alguien (sin cantidad, enseña su saldo).",
+                        staff=True,
+                    ),
+                    HelpEntry(
+                        ".noah gachapon season [dd/mm/aaaa|hoy|mañana|off]",
+                        "Fija el día en que empieza la nueva temporada (sin fecha, enseña la actual).",
                         staff=True,
                     ),
                     HelpEntry(
@@ -777,6 +783,30 @@ async def _grant_banner_role(guild: discord.Guild, member: discord.abc.User, cfg
 
 # ---------------------------------------------------------------------------
 # Comprar, cantidad de la ruleta e historial
+
+
+def _parse_day(text: str, today: date) -> date | None:
+    """«hoy», «mañana», «14/12/2026», «14/12» (este año, o el que viene si ya pasó) o «2026-12-14»."""
+    text = text.strip().lower()
+    if text in ("hoy", "today"):
+        return today
+    if text in ("mañana", "manana", "tomorrow"):
+        return today + timedelta(days=1)
+    try:
+        if re.fullmatch(r"\d{4}-\d{1,2}-\d{1,2}", text):
+            year, month, day = map(int, text.split("-"))
+            return date(year, month, day)
+        match = re.fullmatch(r"(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{2}|\d{4}))?", text)
+        if match is None:
+            return None
+        day, month = int(match[1]), int(match[2])
+        if match[3]:
+            year = int(match[3])
+            return date(year + 2000 if year < 100 else year, month, day)
+        value = date(today.year, month, day)
+        return value if value >= today else date(today.year + 1, month, day)
+    except ValueError:
+        return None
 
 
 def _parse_int(text: str) -> int | None:
@@ -1559,7 +1589,9 @@ class RewardsView(discord.ui.LayoutView):
         head = f"{entry['icon']} **{entry['name']}** · +{entry['reward']} ec"
         if entry["kind"] != "daily" and entry["steps"] > 1:
             head += f"\n-# Nivel {min(entry['step'], entry['steps'])} de {entry['steps']}"
-        if entry["claimed"] and entry["kind"] == "weekly":
+        if entry["claimed"] and entry["kind"] == "season":
+            state = "✅ Canjeada esta temporada"
+        elif entry["claimed"] and entry["kind"] == "weekly":
             state = "✅ Todo canjeado esta semana"
         elif entry["claimed"] and entry["kind"] == "once":
             state = "✅ Canjeada" if entry["steps"] == 1 else "✅ Todos los niveles canjeados"
@@ -1569,6 +1601,8 @@ class RewardsView(discord.ui.LayoutView):
             state = "🎁 Lista para canjear"
             if entry.get("ready_count", 1) > 1:
                 state += f" · y {entry['ready_count'] - 1} nivel{'es' if entry['ready_count'] > 2 else ''} más"
+        elif entry.get("note"):
+            state = entry["note"]
         elif entry["goal"] == 1:
             state = "Pendiente"
         else:
@@ -1627,6 +1661,7 @@ class RewardsView(discord.ui.LayoutView):
         ("daily", "Diarias", "Vuelven a las 00:00. Si no las canjeas ese día, se pierden."),
         ("weekly", "Semanales", "Rachas de días seguidos de lunes a domingo. El lunes vuelven a cero."),
         ("once", "Metas", "Una vez cada nivel. Cuenta también lo que hiciste antes."),
+        ("season", "Temporada", "Una vez por temporada. Las tiradas cuentan solo el día que empieza; se canjea hasta la siguiente."),
     )
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
@@ -1736,8 +1771,14 @@ def build_rules_view(cfg: dict[str, Any]) -> discord.ui.LayoutView:
         + lad.desc.format(goal=" · ".join(_amount(g, '') for g in lad.tiers))
         for lad in rw.LADDERS
     )
+    season = cfg.get("season_start")
+    when = f"el {rw.season_label(season)}" if season else "cuando la anuncie un admin"
+    season_line = (
+        f"{rw.SEASON_ICON} **{rw.SEASON_NAME}** · +{rw.SEASON_REWARD} ec una vez por temporada\n"
+        f"-# {rw.SEASON_DESC} Próxima: {when}."
+    )
     box.add_item(discord.ui.TextDisplay(
-        f"### 🎯 Recompensas\nSe completan solas y se canjean desde tu perfil.\n{dailies}\n{ladders}"
+        f"### 🎯 Recompensas\nSe completan solas y se canjean desde tu perfil.\n{dailies}\n{ladders}\n{season_line}"
     ))
     _gap(box)
     box.add_item(discord.ui.TextDisplay(
@@ -2726,7 +2767,42 @@ def register_gachapon_commands(bot: commands.Bot, noah_group: commands.Group) ->
         log.info("Cosmético en %s: %s %s %s a %s", ctx.guild.id, ctx.author.id, action, item["id"], member.id)
         await ctx.send(f"🛠️ {ctx.author.mention} {verb} **{gp.cosmetic_title(item)}** a {member.mention}.", allowed_mentions=NO_MENTIONS)
 
+    async def season(ctx: commands.Context, *, when: str = "") -> None:
+        """Día en que empieza la nueva temporada (solo admins)."""
+        if ctx.guild is None:
+            return
+        if not _is_admin(ctx.author):
+            await ctx.send("❌ Solo los admins pueden cambiar la temporada.")
+            return
+        store = _store(bot)
+        current = store.season(ctx.guild.id)
+        when = when.strip().lower()
+        if not when:
+            text = f"La nueva temporada empieza el **{rw.season_label(current)}**." if current else "No hay fecha de nueva temporada."
+            await ctx.send(f"🌅 {text}\n-# Cámbiala con `.nachapon season 14/12/2026`, `hoy` o `mañana`. Con `off` la quitas.")
+            return
+        if when in ("off", "none", "quitar", "borrar"):
+            store.set_season(ctx.guild.id, None)
+            log.info("Temporada en %s: %s la quita", ctx.guild.id, ctx.author.id)
+            await ctx.send(f"🛠️ {ctx.author.mention} ha quitado la fecha de nueva temporada.", allowed_mentions=NO_MENTIONS)
+            return
+        day = _parse_day(when, date.fromisoformat(gp.today_key()))
+        if day is None:
+            await ctx.send("❌ No entiendo esa fecha. Usa `14/12/2026`, `14/12`, `2026-12-14`, `hoy` o `mañana`.")
+            return
+        if day.isoformat() < gp.today_key():
+            await ctx.send("❌ Esa fecha ya ha pasado. Elige hoy o un día futuro.")
+            return
+        store.set_season(ctx.guild.id, day.isoformat())
+        log.info("Temporada en %s: %s la fija el %s", ctx.guild.id, ctx.author.id, day.isoformat())
+        await ctx.send(
+            f"🌅 {ctx.author.mention} ha fijado la nueva temporada el **{rw.season_label(day.isoformat())}**.\n"
+            f"-# Ese día, quien tire a la ruleta, a la cinta y al gacha gana **{rw.SEASON_REWARD} ec** en Recompensas.",
+            allowed_mentions=NO_MENTIONS,
+        )
+
     subcommands = {
+        "season": season,
         "coins": coins,
         "cosmetic": cosmetic_cmd,
         "roulette": roulette,
