@@ -16,7 +16,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 from noah_bot.modules import rich_text as rt
 from noah_bot.modules.gachapon import hex_to_rgb
-from noah_bot.modules.gachapon_art import _circle_avatar, _font, _glow, _mix, _starfield, _star_points
+from noah_bot.modules.gachapon_art import _circle_avatar, _fit_image, _font, _glow, _mix, _starfield, _star_points
 
 S = 2  # se dibuja a escala S y se reduce al final
 RGB = tuple[int, int, int]
@@ -31,7 +31,7 @@ class ProfileData:
     name: str
     avatar: bytes | None
     stats: tuple[tuple[str, str], ...]  # (etiqueta, valor), 4 como mucho
-    showcase: tuple[tuple[str, str, str], ...]  # (nombre, rareza, color hex), 3 como mucho
+    showcase: tuple[tuple[str, str, str, bytes | None], ...]  # (nombre, rareza, color hex, imagen del objeto), 3 como mucho
     rank: int | None
     look: dict[str, str]  # ranura -> id del cosmético
     color: str  # hex o «rainbow»
@@ -330,6 +330,19 @@ def _gem(image: Image.Image, x: float, y: float, s: float, rgb: RGB) -> Image.Im
     return image
 
 
+def _thing(image: Image.Image, x: float, y: float, s: float, rgb: RGB, picture: bytes | None) -> Image.Image:
+    """La imagen del objeto (con un halo de su rareza) centrada en (x, y), de `s` de radio.
+    Sin imagen, una gema del color de la rareza."""
+    fitted = _fit_image(picture, int(s * 2))
+    if fitted is None:
+        return _gem(image, x, y, s * 0.55, rgb)
+    light = Image.new("RGB", image.size, (0, 0, 0))
+    _glow(light, x, y, s * 1.5, rgb, 0.55)
+    image = _add(image, light)
+    image.alpha_composite(fitted, (int(x - fitted.width / 2), int(y - fitted.height / 2)))
+    return image
+
+
 def _border(image: Image.Image, color: str, alpha: float) -> None:
     w, h = image.size
     mask, draw = _mask(image.size)
@@ -369,11 +382,16 @@ def _credencial(data: ProfileData) -> Image.Image:
         mask, _ = _spaced_mask(image.size, 362 * S, 300 * S, "VITRINA", _font(12 * S), 2 * S)
         _paint(image, mask, (140, 142, 150))
         x = 362 * S
-        for name, _rarity, color in data.showcase[:3]:
-            image = _gem(image, x + 9 * S, 342 * S, 9 * S, hex_to_rgb(color))
+        for name, _rarity, color, picture in data.showcase[:3]:
+            if picture:
+                image = _thing(image, x + 22 * S, 350 * S, 22 * S, hex_to_rgb(color), picture)
+                gap = 52 * S
+            else:
+                image = _gem(image, x + 9 * S, 342 * S, 9 * S, hex_to_rgb(color))
+                gap = 26 * S
             draw = ImageDraw.Draw(image)
-            width = _name(draw, (x + 26 * S, 331 * S), name, _font(16 * S), 190 * S)
-            x += 26 * S + width + 28 * S
+            width = _name(draw, (x + gap, 331 * S if not picture else 339 * S), name, _font(16 * S), 150 * S)
+            x += gap + width + 26 * S
             if x > 880 * S:
                 break
     if data.rank:
@@ -418,7 +436,7 @@ def _vitrina(data: ProfileData) -> Image.Image:
         draw = ImageDraw.Draw(image)
         draw.text((x + 16 * S, y + 10 * S), value, font=_font(26 * S), fill=WHITE)
         draw.text((x + 16 * S, y + 44 * S), label, font=_font(13 * S, bold=False), fill=(150, 152, 160))
-    for i, (name, rarity_name, color) in enumerate(data.showcase[:3]):
+    for i, (name, rarity_name, color, picture) in enumerate(data.showcase[:3]):
         rgb = hex_to_rgb(color)
         x, y, w, h = (34 + i * 302) * S, top + 212 * S, 286 * S, 96 * S
         card = _gradient((w, h), _mix(DARK, rgb, 0.22), (14, 15, 19))
@@ -426,10 +444,15 @@ def _vitrina(data: ProfileData) -> Image.Image:
         ImageDraw.Draw(mask).rounded_rectangle((0, 0, w - 1, h - 1), 12 * S, fill=255)
         image.paste(card, (x, y), mask)
         ImageDraw.Draw(image).rounded_rectangle((x, y, x + w - 1, y + h - 1), 12 * S, outline=_mix(DARK, rgb, 0.6), width=S + 1)
-        image = _gem(image, x + 40 * S, y + h / 2, 18 * S, rgb)
+        left = 74 * S
+        if picture:
+            image = _thing(image, x + 46 * S, y + h / 2, 36 * S, rgb, picture)
+            left = 92 * S
+        else:
+            image = _gem(image, x + 40 * S, y + h / 2, 18 * S, rgb)
         draw = ImageDraw.Draw(image)
-        _name(draw, (x + 74 * S, y + 24 * S), name, _font(18 * S), w - 86 * S)
-        mask, _ = _spaced_mask(image.size, x + 75 * S, y + 54 * S, rarity_name.upper(), _font(12 * S), 1.6 * S)
+        _name(draw, (x + left, y + 24 * S), name, _font(18 * S), w - left - 12 * S)
+        mask, _ = _spaced_mask(image.size, x + left + S, y + 54 * S, rarity_name.upper(), _font(12 * S), 1.6 * S)
         _paint(image, mask, rgb)
     _border(image, data.color, 0.5)
     return image
@@ -464,10 +487,13 @@ def _carta(data: ProfileData) -> Image.Image:
         draw = ImageDraw.Draw(inner)
         draw.text((x + 18 * S, y + 12 * S), value, font=_font(28 * S), fill=WHITE)
         draw.text((x + 18 * S, y + 48 * S), label, font=_font(14 * S, bold=False), fill=(160, 162, 170))
-    for i, (name, _rarity, color) in enumerate(data.showcase[:3]):
+    for i, (name, _rarity, color, picture) in enumerate(data.showcase[:3]):
         x = b + (26 + i * 182) * S
         _overlay(inner, (x, 690 * S, x + 166 * S, 782 * S), 12 * S, (5, 6, 10, 153))
-        inner = _gem(inner, x + 83 * S, 722 * S, 15 * S, hex_to_rgb(color))
+        if picture:
+            inner = _thing(inner, x + 83 * S, 716 * S, 27 * S, hex_to_rgb(color), picture)
+        else:
+            inner = _gem(inner, x + 83 * S, 722 * S, 15 * S, hex_to_rgb(color))
         draw = ImageDraw.Draw(inner)
         lf = _font(14 * S)
         label = rt.fit_text(name, lf, 150 * S)

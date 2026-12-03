@@ -97,6 +97,7 @@ SLOTS = (
     ("fx", "Efecto"),
 )
 SLOT_NAMES = dict(SLOTS)
+SHOWCASE_MAX = 3  # objetos en la vitrina del perfil
 CUSTOM_SLOTS = ("color", "title")
 DUPLICATE_COINS = (2, 5, 15, 40, 80, 150)  # ecos por repetido según el nivel de rareza
 MAX_COSMETICS = 80
@@ -1634,6 +1635,19 @@ class GachaponStore:
             if not item.get("default") and cosmetic_id not in user["cosmetics"]:
                 return "Todavía no lo tienes. Sale en el gacha."
             user["equipped"][slot] = cosmetic_id
+            rw.track(user, today_key(), "equip")
+            self._save()
+            return None
+
+    def set_showcase(self, guild_id: int, user_id: int, object_ids: list[str]) -> str | None:
+        """Los objetos (3 como mucho) que se ven en la vitrina del perfil. Vacío: los más raros."""
+        with self._lock:
+            user = self._user(guild_id, user_id)
+            if len(object_ids) > SHOWCASE_MAX:
+                return f"Como mucho {SHOWCASE_MAX} objetos."
+            if any(oid not in user.get("objects", []) for oid in object_ids):
+                return "Solo puedes enseñar objetos que tienes."
+            user["showcase"] = list(dict.fromkeys(object_ids))
             rw.track(user, today_key(), "equip")
             self._save()
             return None

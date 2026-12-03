@@ -1854,16 +1854,32 @@ def _look_color(cfg: dict[str, Any], user: dict[str, Any]) -> str:
     return value if value == "rainbow" else (gp.valid_hex(value) or "#aab1bd")
 
 
-def _showcase(cfg: dict[str, Any], user: dict[str, Any]) -> tuple[tuple[str, str, str], ...]:
-    """Los 3 premios más raros del inventario (sin repetir nombre)."""
+def _showcase_objects(cfg: dict[str, Any], user: dict[str, Any]) -> list[dict[str, Any]]:
+    """Objetos de la vitrina: los que ha elegido y, si faltan, los más raros que tenga."""
+    owned = {o["id"]: o for o in cfg.get("objects", []) if o["id"] in set(user.get("objects", []))}
+    chosen = [owned[oid] for oid in user.get("showcase", []) if oid in owned]
+    rest = sorted((o for o in owned.values() if o not in chosen), key=lambda o: (-gp.rarity_level(cfg, o["rarity"]), o["name"].lower()))
+    return (chosen + rest)[: gp.SHOWCASE_MAX]
+
+
+def _showcase(store: gp.GachaponStore, cfg: dict[str, Any], user: dict[str, Any]) -> tuple[tuple[str, str, str, bytes | None], ...]:
+    """Vitrina del perfil: primero objetos (con su imagen); si hay sitio, los premios más raros."""
+    rows: list[tuple[str, str, str, bytes | None]] = []
+    for item in _showcase_objects(cfg, user):
+        rar = gp.rarity(cfg, item["rarity"])
+        rows.append((item["name"], rar["name"], rar["color"], store.object_image(item["id"])))
+    if len(rows) >= 3:
+        return tuple(rows)
+    object_names = {o["name"] for o in cfg.get("objects", [])}
     seen: set[str] = set()
-    rows = []
     for row in sorted(user["inventory"], key=lambda r: -gp.rarity_level(cfg, r["rarity"])):
+        if row["name"] in object_names:
+            continue
         if row["name"] in seen:
             continue
         seen.add(row["name"])
         item = gp.rarity(cfg, row["rarity"])
-        rows.append((row["name"], item["name"], item["color"]))
+        rows.append((row["name"], item["name"], item["color"], None))
         if len(rows) == 3:
             break
     return tuple(rows)
@@ -1886,7 +1902,7 @@ async def render_profile_png(bot: discord.Client, guild: discord.Guild, member: 
             ("Objetos", f"{len(user.get('objects', []))}/{len(cfg.get('objects', []))}"),
             ("Destacados", str(user["won_banner"])),
         ),
-        showcase=_showcase(cfg, user),
+        showcase=_showcase(store, cfg, user),
         rank=store.coin_rank(guild.id, member.id),
         look={slot: item["id"] for slot, item in look.items()},
         color=_look_color(cfg, user),
@@ -1986,6 +2002,7 @@ class CustomizeView(discord.ui.LayoutView):
         box.add_item(discord.ui.TextDisplay(
             "### Personalizar perfil\n"
             f"-# {' · '.join(counts)}\n-# Solo salen los que tienes. El resto sale en el gacha."
+            "\n-# En la **Vitrina** eliges qué objetos se ven en tu perfil."
         ))
         for slot, label in gp.SLOTS:
             # Como mucho 25 por desplegable: lo puesto primero y luego de lo más raro a lo más común.
@@ -2007,7 +2024,42 @@ class CustomizeView(discord.ui.LayoutView):
             row = discord.ui.ActionRow()
             row.add_item(select)
             box.add_item(row)
+        # Vitrina: qué objetos se ven en el perfil (si no eliges, salen los más raros).
+        objects = [o for o in cfg.get("objects", []) if o["id"] in set(user.get("objects", []))]
+        if objects:
+            shown = {o["id"] for o in _showcase_objects(cfg, user)}
+            chosen = set(user.get("showcase", []))
+            objects.sort(key=lambda o: (o["id"] not in shown, -gp.rarity_level(cfg, o["rarity"]), o["name"].lower()))
+            options = [
+                discord.SelectOption(
+                    label=_clip(o["name"], 90), value=o["id"],
+                    description=_clip(f"{o.get('set') or 'Objeto'} · {gp.rarity(cfg, o['rarity'])['name']}", 100),
+                    default=o["id"] in chosen,
+                )
+                for o in objects[:25]
+            ]
+            vitrina: discord.ui.Select[Any] = discord.ui.Select(
+                placeholder=f"Vitrina: elige hasta {gp.SHOWCASE_MAX} objetos (si no, los más raros)",
+                options=options, min_values=0, max_values=min(gp.SHOWCASE_MAX, len(options)),
+            )
+            vitrina.callback = self._showcase(vitrina)
+            row = discord.ui.ActionRow()
+            row.add_item(vitrina)
+            box.add_item(row)
         self.add_item(box)
+
+    def _showcase(self, select: discord.ui.Select[Any]) -> Any:
+        async def _cb(interaction: discord.Interaction) -> None:
+            error = _store(self.bot).set_showcase(self.guild.id, self.member.id, list(select.values))
+            if error:
+                await _ephemeral(interaction, f"❌ {error}")
+                return
+            await interaction.response.defer()
+            self._build()
+            await interaction.edit_original_response(view=self)
+            await _refresh_profile(self.bot, self.guild, self.member, self.profile)
+
+        return _cb
 
     def _equip(self, slot: str, select: discord.ui.Select[Any]) -> Any:
         async def _cb(interaction: discord.Interaction) -> None:
