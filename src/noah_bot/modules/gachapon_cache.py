@@ -14,11 +14,17 @@ una que aún no está, se genera en el momento como antes.
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import json
 import logging
+import multiprocessing
+import os
+import pickle
 import random
 import shutil
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable
 
@@ -32,6 +38,34 @@ SHARED = "comun"  # la ruleta de casino no depende del servidor
 REEL_VARIANTS = 3
 STAR_VARIANTS = 1
 Render = Callable[[int], anim.Animation]
+
+
+# Los GIF se dibujan en procesos aparte: así varias personas pueden tirar a la vez (cada
+# una en un núcleo) y el bot no se queda sin CPU para responder mientras tanto.
+RENDER_WORKERS = max(2, min(3, os.cpu_count() or 2))
+_pool: ProcessPoolExecutor | None = None
+
+
+def _get_pool() -> ProcessPoolExecutor:
+    global _pool
+    if _pool is None:
+        # «spawn»: procesos limpios (sin copiar los hilos ni los candados del bot).
+        _pool = ProcessPoolExecutor(RENDER_WORKERS, mp_context=multiprocessing.get_context("spawn"))
+    return _pool
+
+
+async def run_render(render: Callable[..., anim.Animation], *args: Any) -> anim.Animation:
+    """Dibuja en un proceso aparte; si no se puede (p. ej. el proceso murió), en un hilo."""
+    global _pool
+    job = functools.partial(render, *args)
+    try:
+        return await asyncio.get_running_loop().run_in_executor(_get_pool(), job)
+    except BrokenProcessPool:
+        log.warning("Los procesos de animación se cayeron; se vuelven a crear")
+        _pool = None
+    except (pickle.PicklingError, AttributeError, OSError, RuntimeError):
+        log.warning("No se pudo dibujar en otro proceso; se dibuja aquí", exc_info=True)
+    return await asyncio.to_thread(job)
 
 
 def _short(text: str) -> str:
@@ -59,7 +93,7 @@ class AnimationCache:
     async def render_now(self, render: Callable[..., anim.Animation], *args: Any) -> anim.Animation:
         """Dibuja algo que no va a la caché (blackjack, tiradas ×5) con prioridad."""
         async with self.foreground():
-            return await asyncio.to_thread(render, *args)
+            return await run_render(render, *args)
 
     async def _yield_to_players(self) -> None:
         while self._foreground:
@@ -111,7 +145,7 @@ class AnimationCache:
                     return animation
             variant = random.randrange(variants)
             async with self.foreground():
-                animation = await asyncio.to_thread(render, variant)
+                animation = await run_render(render, variant)
             await asyncio.to_thread(self._save, folder, key, variant, animation)
             return animation
 
@@ -124,17 +158,17 @@ class AnimationCache:
             key = f"cinta-boost{shift}-{reward['id']}"
         if mult > 1:
             key = f"{key}-x{mult}"
-        render = lambda seed: anim.render_roulette(cfg, reward, seed=seed, boost=boost, shift=shift, mult=mult)  # noqa: E731
+        render = functools.partial(anim.render_roulette, cfg, reward, boost=boost, shift=shift, mult=mult)
         return key, render, REEL_VARIANTS
 
     def _star_job(self, cfg: dict[str, Any], rarity_id: str, name: str, image: bytes | None = None) -> tuple[str, Render, int]:
         key = f"estrella-{rarity_id}-{_short(name + (hashlib.sha1(image).hexdigest() if image else ''))}"
         result = {"rarity": rarity_id, "name": name, "image": image}
-        return key, lambda seed: anim.render_star(cfg, result, seed=seed), STAR_VARIANTS
+        return key, functools.partial(anim.render_star, cfg, result), STAR_VARIANTS
 
     def _coin_job(self, cfg: dict[str, Any], won: bool) -> tuple[str, Render, int]:
         # 10 o nada: si sale cara te llevas el Boosted Ticket (×10); si no, nada.
-        return f"moneda10-{int(won)}", lambda seed: anim.render_coin(won, "0", seed=seed, high_label="×10"), 1
+        return f"moneda10-{int(won)}", functools.partial(anim.render_coin, won, "0", high_label="×10"), 1
 
     async def reel(self, guild_id: int, cfg: dict[str, Any], reward: dict[str, Any], *,
                    boost: dict[str, Any] | None = None, shift: int = 0, mult: int = 1) -> anim.Animation:
@@ -150,7 +184,7 @@ class AnimationCache:
         return await self._get(str(guild_id), self.signature(cfg), key, render, variants)
 
     async def casino(self, number: int) -> anim.Animation:
-        return await self._get(SHARED, ART_VERSION, f"ruleta{number}", lambda seed: anim.render_casino(number, seed=seed), 1)
+        return await self._get(SHARED, ART_VERSION, f"ruleta{number}", functools.partial(anim.render_casino, number), 1)
 
     # -- preparar en segundo plano --------------------------------------------
 
@@ -192,7 +226,7 @@ class AnimationCache:
             work: list[tuple[str, str, str, Render, int]] = []
             if include_casino:
                 for number in gp.CASINO_WHEEL:
-                    work.append((SHARED, ART_VERSION, f"ruleta{number}", lambda seed, n=number: anim.render_casino(n, seed=seed), 1))
+                    work.append((SHARED, ART_VERSION, f"ruleta{number}", functools.partial(anim.render_casino, number), 1))
             jobs = await asyncio.to_thread(self._jobs, cfg, image_for)
             jobs.sort(key=lambda job: 0 if job[0].startswith("moneda") else 1 if job[0].startswith("cinta") else 2)
             work += [(scope, signature, *job) for job in jobs]
@@ -203,7 +237,7 @@ class AnimationCache:
                         if (folder / f"{key}-{variant}.json").exists():
                             continue
                         await self._yield_to_players()
-                        animation = await asyncio.to_thread(render, variant)
+                        animation = await run_render(render, variant)
                         await asyncio.to_thread(self._save, folder, key, variant, animation)
                         made += 1
                         await asyncio.sleep(0.05)  # deja respirar al bot entre animación y animación
