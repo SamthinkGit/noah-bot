@@ -2145,7 +2145,7 @@ class RewardsView(discord.ui.LayoutView):
         self.add_item(box)
 
     TABS = (
-        ("daily", "Diarias", f"Cada día salen {rw.DAILY_COUNT} al azar, de 10 a 30 ec según lo difíciles. Vuelven a las 00:00: si no las canjeas ese día, se pierden."),
+        ("daily", "Diarias", f"Cada día salen {rw.DAILY_COUNT} al azar, de 15 a 35 ec según lo difíciles. Vuelven a las 00:00: si no las canjeas ese día, se pierden."),
         ("weekly", "Semanales", "Rachas y retos de lunes a domingo, por niveles. El lunes vuelven a cero."),
         ("once", "Metas", "Una vez cada nivel. Cuenta también lo que hiciste antes."),
         ("season", "Temporada", "Una vez por temporada. Las tiradas cuentan solo el día que empieza; se canjea hasta la siguiente."),
@@ -2276,7 +2276,7 @@ def build_rules_view(cfg: dict[str, Any]) -> discord.ui.LayoutView:
     ))
     _gap(box)
     # Las diarias de hoy solo se ven en Recompensas.
-    dailies = f"**Diarias** · cada día salen {rw.DAILY_COUNT} al azar, de 10 a 30 ec según lo difíciles. Míralas en Recompensas."
+    dailies = f"**Diarias** · cada día salen {rw.DAILY_COUNT} al azar, de 15 a 35 ec según lo difíciles. Míralas en Recompensas."
     # Las semanales y las metas, en una línea cada una (el detalle está en Recompensas).
     ladders = "\n".join(
         f"{lad.icon} **{lad.name}** · +{lad.reward} ec" + (" por nivel" if len(lad.tiers) > 1 else "")

@@ -1,7 +1,7 @@
 """Recompensas del gachapon: misiones que se completan solas y se canjean a mano.
 
 - Diarias: cada día salen unas pocas al azar (las mismas para todo el servidor) de una
-  lista larga. Dan de 10 a 30 ec según lo difíciles que sean. Se reinician a las 00:00
+  lista larga. Dan de 15 a 35 ec según lo difíciles que sean. Se reinician a las 00:00
   (hora de Madrid) y lo que no se canjee ese día se pierde.
 - Semanales: escalones que se cuentan de lunes a domingo (rachas de días, manos ganadas,
   tiradas…). El lunes a las 00:00 vuelven a cero y lo no canjeado se pierde.
@@ -33,7 +33,7 @@ class Daily:
     icon: str
     name: str
     desc: str
-    reward: int  # 10 fácil · 15-20 normal · 25-30 difícil
+    reward: int  # 15 fácil · 20-25 normal · 30-35 difícil
     event: str  # contador del día que la completa
     goal: int
     unit: str = ""
@@ -54,49 +54,49 @@ class Ladder:
 
 GREET_HOURS = (5, 12)  # de 5:00 a 11:59
 RUSH_HOURS = (19, 22)  # de 19:00 a 21:59
-RUSH_MINUTES = 30
+RUSH_MINUTES = 20
 BET_PLAYERS = 3  # gente que tenía que entrar en una apuesta para «Corredor de apuestas» (archivada)
-ALLIN_MIN = 20  # «All in» solo cuenta si apuestas al menos esto
+ALLIN_MIN = 10  # «All in» solo cuenta si apuestas al menos esto
 DAILY_COUNT = 4  # diarias que salen cada día
 
 DAILY_POOL = (
     # Por estar por el server
-    Daily("greet", "☀️", "Buenos días", "Saluda en cualquier canal entre las 5:00 y las 12:00.", 10, "greet", 1),
-    Daily("rush", "🌆", "Hora punta", f"Pasa {RUSH_MINUTES} min en VC con alguien entre las 19:00 y las 22:00.", 15, "rush", RUSH_MINUTES, "min"),
-    Daily("vc60", "🎙️", "Charlatán", "Pasa 1 h en VC con alguien.", 15, "vc", 60, "min"),
-    Daily("vc180", "🎧", "Maratón de VC", "Pasa 3 h en VC con alguien.", 30, "vc", 180, "min"),
-    Daily("give20", "🤝", "Generoso", "Dale 20 ec o más a un compañero de una vez.", 15, "give_max", 20, "ec"),
-    Daily("give50", "💝", "Mecenas", "Dale 50 ec o más a un compañero de una vez.", 25, "give_max", 50, "ec"),
-    Daily("equip", "🪞", "Presumido", "Cambia algo de tu perfil (Personalizar).", 10, "equip", 1),
+    Daily("greet", "☀️", "Buenos días", "Saluda en cualquier canal entre las 5:00 y las 12:00.", 15, "greet", 1),
+    Daily("rush", "🌆", "Hora punta", f"Pasa {RUSH_MINUTES} min en VC con alguien entre las 19:00 y las 22:00.", 20, "rush", RUSH_MINUTES, "min"),
+    Daily("vc60", "🎙️", "Charlatán", "Pasa 45 min en VC con alguien.", 20, "vc", 45, "min"),
+    Daily("vc180", "🎧", "Maratón de VC", "Pasa 2 h en VC con alguien.", 35, "vc", 120, "min"),
+    Daily("give20", "🤝", "Generoso", "Dale 10 ec o más a un compañero de una vez.", 20, "give_max", 10, "ec"),
+    Daily("give50", "💝", "Mecenas", "Dale 30 ec o más a un compañero de una vez.", 30, "give_max", 30, "ec"),
+    Daily("equip", "🪞", "Presumido", "Cambia algo de tu perfil (Personalizar).", 15, "equip", 1),
     # Ruleta
-    Daily("allin", "💀", "All in", f"Apuesta todo tu dinero (mínimo {ALLIN_MIN} ec) en la ruleta o el blackjack.", 30, "allin", 1),
-    Daily("red3", "🔴", "Fiel al rojo", "Apuesta 3 veces al rojo en la ruleta.", 10, "red", 3, "veces"),
-    Daily("red10", "🩸", "Rojo hasta la muerte", "Apuesta 10 veces al rojo en la ruleta.", 20, "red", 10, "veces"),
-    Daily("black5", "⚫", "Lado oscuro", "Apuesta 5 veces al negro en la ruleta.", 15, "black", 5, "veces"),
-    Daily("green", "🟢", "Fe ciega", "Apuesta al verde en la ruleta.", 10, "green", 1),
-    Daily("greenwin", "🍀", "Milagro verde", "Acierta el verde en la ruleta.", 30, "green_win", 1),
-    Daily("casino3", "🎰", "Racha", "Gana 3 tiradas de ruleta.", 15, "casino_win", 3, "veces"),
-    Daily("lose50", "😭", "Mal día", "Pierde 50 ec en la ruleta o el blackjack (premio de consolación).", 10, "lose", 50, "ec"),
+    Daily("allin", "💀", "All in", f"Apuesta todo tu dinero (mínimo {ALLIN_MIN} ec) en la ruleta o el blackjack.", 35, "allin", 1),
+    Daily("red3", "🔴", "Fiel al rojo", "Apuesta 2 veces al rojo en la ruleta.", 15, "red", 2, "veces"),
+    Daily("red10", "🩸", "Rojo hasta la muerte", "Apuesta 6 veces al rojo en la ruleta.", 25, "red", 6, "veces"),
+    Daily("black5", "⚫", "Lado oscuro", "Apuesta 3 veces al negro en la ruleta.", 20, "black", 3, "veces"),
+    Daily("green", "🟢", "Fe ciega", "Apuesta al verde en la ruleta.", 15, "green", 1),
+    Daily("greenwin", "🍀", "Milagro verde", "Acierta el verde en la ruleta.", 35, "green_win", 1),
+    Daily("casino3", "🎰", "Racha", "Gana 2 tiradas de ruleta.", 20, "casino_win", 2, "veces"),
+    Daily("lose50", "😭", "Mal día", "Pierde 30 ec en la ruleta o el blackjack (premio de consolación).", 15, "lose", 30, "ec"),
     # Gacha
-    Daily("rare", "💙", "Nada mal", "Saca algo raro o mejor en el gacha.", 10, "gacha_rare", 1),
-    Daily("epic", "💜", "Algo bueno", "Saca al menos un épico en el gacha.", 25, "gacha_epic", 1),
-    Daily("multi", "✨", "Tirada ×5", "Haz una tirada ×5 en el gacha.", 15, "gacha_multi", 1),
-    Daily("pack", "🛒", "La oferta", "Compra la oferta de 12 tiradas del gacha.", 20, "buy_pack", 1),
-    Daily("buy5", "🛍️", "Compra compulsiva", "Compra 5 tiradas de gacha o más del tirón.", 15, "buy_g_max", 5, "tiradas"),
-    Daily("new", "🎨", "Estreno", "Consigue un cosmético, una etiqueta o un objeto nuevo.", 15, "new_item", 1),
-    Daily("spend100", "💸", "Derrochador", "Gasta 100 ec en tiradas.", 15, "spend", 100, "ec"),
+    Daily("rare", "💙", "Nada mal", "Saca algo raro o mejor en el gacha.", 15, "gacha_rare", 1),
+    Daily("epic", "💜", "Algo bueno", "Saca al menos un épico en el gacha.", 30, "gacha_epic", 1),
+    Daily("multi", "✨", "Tirada ×5", "Haz una tirada ×5 en el gacha.", 20, "gacha_multi", 1),
+    Daily("pack", "🛒", "La oferta", "Compra la oferta de 12 tiradas del gacha.", 25, "buy_pack", 1),
+    Daily("buy5", "🛍️", "Compra compulsiva", "Compra 3 tiradas de gacha o más del tirón.", 20, "buy_g_max", 3, "tiradas"),
+    Daily("new", "🎨", "Estreno", "Consigue un cosmético, una etiqueta o un objeto nuevo.", 20, "new_item", 1),
+    Daily("spend100", "💸", "Derrochador", "Gasta 60 ec en tiradas.", 20, "spend", 60, "ec"),
     # Cinta
-    Daily("reel5", "🎞️", "Cinéfilo", "Tira 5 veces a la cinta.", 10, "reel", 5, "tiradas"),
-    Daily("reel15", "📽️", "Maratón de cinta", "Tira 15 veces a la cinta.", 20, "reel", 15, "tiradas"),
-    Daily("boost", "🚀", "Empujón", "Que te salga un Boost en la cinta.", 20, "boost", 1),
+    Daily("reel5", "🎞️", "Cinéfilo", "Tira 3 veces a la cinta.", 15, "reel", 3, "tiradas"),
+    Daily("reel15", "📽️", "Maratón de cinta", "Tira 10 veces a la cinta.", 25, "reel", 10, "tiradas"),
+    Daily("boost", "🚀", "Empujón", "Que te salga un Boost en la cinta.", 25, "boost", 1),
     # Blackjack
-    Daily("bj5", "🃏", "Tahúr", "Juega 5 manos de blackjack.", 10, "bj_hand", 5, "manos"),
-    Daily("bjwin3", "♠️", "Mano caliente", "Gana 3 manos de blackjack.", 15, "bj_win", 3, "manos"),
-    Daily("bjnat", "🂡", "Blackjack", "Saca un blackjack (as y figura de salida).", 25, "bj_natural", 1),
-    Daily("bjdouble", "✌️", "Doblar y ganar", "Dobla en el blackjack y gana la mano.", 20, "bj_double_win", 1),
-    Daily("bj21", "🎯", "Al límite", "Gana una mano con 21 justos y 3 cartas o más.", 20, "bj_21", 1),
+    Daily("bj5", "🃏", "Tahúr", "Juega 3 manos de blackjack.", 15, "bj_hand", 3, "manos"),
+    Daily("bjwin3", "♠️", "Mano caliente", "Gana 2 manos de blackjack.", 20, "bj_win", 2, "manos"),
+    Daily("bjnat", "🂡", "Blackjack", "Saca un blackjack (as y figura de salida).", 30, "bj_natural", 1),
+    Daily("bjdouble", "✌️", "Doblar y ganar", "Dobla en el blackjack y gana la mano.", 25, "bj_double_win", 1),
+    Daily("bj21", "🎯", "Al límite", "Gana una mano con 21 justos y 3 cartas o más.", 25, "bj_21", 1),
     # Variado
-    Daily("games3", "🎲", "De todo un poco", "Juega hoy a 3 juegos distintos (ruleta, cinta, gacha o blackjack).", 15, "games", 3, "juegos"),
+    Daily("games3", "🎲", "De todo un poco", "Juega hoy a 2 juegos distintos (ruleta, cinta, gacha o blackjack).", 20, "games", 2, "juegos"),
 )
 DAILY_IDS = {d.id: d for d in DAILY_POOL}
 # Compatibilidad: diarias de antes que alguien pudo tener a medias hoy.
