@@ -23,6 +23,7 @@ Todos los comandos son subcomandos del grupo (`.noah gachapon roulette`, `reel`,
 import asyncio
 import io
 import logging
+import math
 import re
 import time
 from contextlib import suppress
@@ -1945,7 +1946,10 @@ class ProfileButton(discord.ui.DynamicItem[discord.ui.Button], template=r"noah:g
             if self.action == "rew":
                 # Cada uno ve y canjea las suyas, aunque pulse en el perfil de otra persona.
                 own = interaction.message if interaction.user.id == self.user_id else None
-                await interaction.response.send_message(view=RewardsView(interaction.client, guild, interaction.user, own), ephemeral=True)
+                # Mensaje normal (no efímero); solo quien lo abre puede pulsar sus botones.
+                view = RewardsView(interaction.client, guild, interaction.user, own)
+                await interaction.response.send_message(view=view, allowed_mentions=NO_MENTIONS)
+                view.message = await interaction.original_response()
                 return
             if interaction.user.id != self.user_id:
                 await _ephemeral(interaction, "Solo puedes personalizar tu propio perfil. Sácalo con `.nachapon profile`.")
@@ -2088,12 +2092,26 @@ def _amount(value: int, unit: str) -> str:
 class RewardsView(discord.ui.LayoutView):
     """Misiones de quien lo abre: se completan solas y aquí se canjean."""
 
+    PAGE = 5  # misiones por página: Discord no deja más de 40 piezas en un mensaje
+
     def __init__(self, bot: discord.Client, guild: discord.Guild, member: discord.abc.User, profile: discord.Message | None) -> None:
-        super().__init__(timeout=600)
+        super().__init__(timeout=1800)
         self.bot, self.guild, self.member, self.profile = bot, guild, member, profile
+        self.message: discord.Message | None = None
         self.notice = ""
         self.tab: str | None = None  # None: la primera pestaña con algo listo
+        self.page = 0
         self._build()
+
+    async def on_timeout(self) -> None:
+        # Mensaje público: que no se queden botones que ya no responden.
+        if self.message is None:
+            return
+        for item in self.walk_children():
+            if isinstance(item, discord.ui.Button):
+                item.disabled = True
+        with suppress(discord.HTTPException):
+            await self.message.edit(view=self)
 
     def _row(self, entry: dict[str, Any]) -> discord.ui.Section:
         head = f"{entry['icon']} **{entry['name']}** · +{entry['reward']} ec"
@@ -2136,7 +2154,8 @@ class RewardsView(discord.ui.LayoutView):
             self.tab = next((kind for kind, *_ in self.TABS if waiting[kind]), self.TABS[0][0])
         box = discord.ui.Container(accent_color=GREEN if ready else AMBER)
         box.add_item(discord.ui.TextDisplay(
-            "## 🎯 Recompensas\n-# Se completan solas mientras estás por el server. Pulsa Canjear para cobrarlas."
+            f"## 🎯 Recompensas de {_clip(getattr(self.member, 'display_name', 'ti'), 40)}\n"
+            "-# Se completan solas mientras estás por el server. Pulsa Canjear para cobrarlas."
         ))
         if self.notice:
             box.add_item(discord.ui.TextDisplay(self.notice))
@@ -2151,12 +2170,26 @@ class RewardsView(discord.ui.LayoutView):
         box.add_item(tabs)
         _gap(box, line=True, large=True)
         note = next(n for kind, _label, n in self.TABS if kind == self.tab)
+        entries = [r for r in rows if r["kind"] == self.tab]
+        # Primero lo que se puede canjear, luego lo que está a medias y al final lo ya canjeado.
+        entries.sort(key=lambda r: (0 if r["ready"] and not r["claimed"] else 2 if r["claimed"] else 1))
+        pages = max(1, math.ceil(len(entries) / self.PAGE))
+        self.page = max(0, min(self.page, pages - 1))
+        if pages > 1:
+            note += f"\nPágina {self.page + 1} de {pages}"
         box.add_item(discord.ui.TextDisplay(f"-# {note}"))
-        for entry in (r for r in rows if r["kind"] == self.tab):
+        for entry in entries[self.page * self.PAGE : (self.page + 1) * self.PAGE]:
             _gap(box)
             box.add_item(self._row(entry))
         _gap(box, line=True, large=True)
         row = discord.ui.ActionRow()
+        if pages > 1:
+            back = discord.ui.Button(label="◀", style=GREY_BUTTON, disabled=self.page == 0)
+            back.callback = self._turn_page(-1)
+            row.add_item(back)
+            forward = discord.ui.Button(label="▶", style=GREY_BUTTON, disabled=self.page >= pages - 1)
+            forward.callback = self._turn_page(1)
+            row.add_item(forward)
         claim_all = discord.ui.Button(
             label=f"Canjear todo ({ready})" if ready else "Nada que canjear",
             style=discord.ButtonStyle.success if ready else GREY_BUTTON,
@@ -2182,11 +2215,24 @@ class RewardsView(discord.ui.LayoutView):
 
     def _open_tab(self, kind: str) -> Any:
         async def _cb(interaction: discord.Interaction) -> None:
-            self.tab, self.notice = kind, ""
+            self.tab, self.notice, self.page = kind, "", 0
             self._build()
             await interaction.response.edit_message(view=self)
 
         return _cb
+
+    def _turn_page(self, step: int) -> Any:
+        async def _cb(interaction: discord.Interaction) -> None:
+            self.page, self.notice = self.page + step, ""
+            self._build()
+            await interaction.response.edit_message(view=self)
+
+        return _cb
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception, item: discord.ui.Item[Any]) -> None:
+        log.exception("Error en las recompensas", exc_info=error)
+        with suppress(discord.HTTPException):
+            await _ephemeral(interaction, "❌ Algo ha fallado. Inténtalo de nuevo.")
 
     async def _after(self, interaction: discord.Interaction, notice: str, paid: bool) -> None:
         self.notice = notice
