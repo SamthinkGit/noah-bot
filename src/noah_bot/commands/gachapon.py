@@ -203,6 +203,7 @@ class Session:
     bj_bet: int = BJ_DEFAULT_BET  # apuesta elegida en el blackjack
     last: str | None = None
     screen: tuple[str, bytes] | None = None  # imagen que se ve ahora en la pantalla
+    shown: dict[str, Any] | None = None  # saldo congelado mientras dura la animación (no destripa el premio)
     touched: float = field(default_factory=time.monotonic)
 
 
@@ -301,7 +302,7 @@ def build_banner_view(guild: discord.Guild, store: gp.GachaponStore, session: Se
         return view
 
     mode = session.mode
-    user = store.user(guild.id, session.player_id or 0)
+    user = session.shown if session.busy and session.shown else store.user(guild.id, session.player_id or 0)
     hand = store.bj_hand(guild.id, session.player_id) if mode == "bj" and session.player_id else None
     accent = CASINO_GREEN if mode == "casino" else BJ_BLUE if mode == "bj" else GREEN if mode == "reel" else _color(cfg["banner_color"])
     box = discord.ui.Container(accent_color=accent)
@@ -803,6 +804,14 @@ async def _play(interaction: discord.Interaction, message: discord.Message, sess
     session.screen = (gif_name.replace(".gif", ".png"), animation.still)
 
 
+def _freeze(session: Session, store: gp.GachaponStore, guild_id: int, user_id: int, *, spent: int = 0) -> None:
+    """Congela lo que se ve del saldo (ecos y tiradas) hasta que acabe la animación,
+    para que el premio no se vea en «Tienes X ec» antes de tiempo. `spent`: lo que ya cuesta la jugada."""
+    shown = dict(store.user(guild_id, user_id))
+    shown["coins"] = max(0, int(shown["coins"]) - spent)
+    session.shown = shown
+
+
 async def _start(interaction: discord.Interaction, session: Session) -> bool:
     """Comprueba que se puede jugar ahora mismo (sin tirada en marcha ni 10 o nada pendiente)."""
     if session.busy:
@@ -815,7 +824,7 @@ async def _start(interaction: discord.Interaction, session: Session) -> bool:
 
 
 async def _finish(bot: discord.Client, guild: discord.Guild, message: discord.Message, session: Session) -> None:
-    session.busy = False
+    session.busy, session.shown = False, None
     session.touched = time.monotonic()
     with suppress(discord.HTTPException):
         await _show(bot, guild, message, session)
@@ -830,6 +839,7 @@ async def _spin(interaction: discord.Interaction, message: discord.Message, sess
     if not store.take_token(guild.id, interaction.user.id, "x" if boosted else "r"):
         await _ephemeral(interaction, "No tienes Boosted Tickets." if boosted else "No te quedan tiradas de cinta. Compra con los botones.")
         return
+    _freeze(session, store, guild.id, interaction.user.id)
     session.busy, session.last = True, None
     await interaction.response.edit_message(view=build_banner_view(guild, store, session))
     try:
@@ -862,6 +872,7 @@ async def _spin_multi(interaction: discord.Interaction, message: discord.Message
     if not count:
         await _ephemeral(interaction, "No te quedan tiradas de cinta. Compra con los botones.")
         return
+    _freeze(session, store, guild.id, interaction.user.id)
     session.busy, session.last = True, None
     await interaction.response.edit_message(view=build_banner_view(guild, store, session))
     try:
@@ -904,6 +915,7 @@ async def _double(interaction: discord.Interaction, message: discord.Message, se
         store.add_history(guild.id, interaction.user.id, "reel", f"{gp.TICKET_MULT} o nada · cobra {amount} ec")
         await interaction.response.edit_message(view=build_banner_view(guild, store, session))
         return
+    _freeze(session, store, guild.id, interaction.user.id)
     session.busy = True
     await interaction.response.edit_message(view=build_banner_view(guild, store, session))
     try:
@@ -945,10 +957,13 @@ async def _casino(interaction: discord.Interaction, message: discord.Message, se
     if session.busy:
         await _ephemeral(interaction, "Espera a que termine la tirada.")
         return
+    before = store.user(guild.id, interaction.user.id)["coins"]
     result = store.play_casino(guild.id, interaction.user.id, color, session.bet)
     if "error" in result:
         await _ephemeral(interaction, f"❌ {result['error']}")
         return
+    _freeze(session, store, guild.id, interaction.user.id)
+    session.shown["coins"] = max(0, int(before) - int(result["amount"]))  # type: ignore[index]
     session.busy, session.last = True, None
     await interaction.response.edit_message(view=build_banner_view(guild, store, session))
     try:
@@ -969,7 +984,7 @@ async def _casino(interaction: discord.Interaction, message: discord.Message, se
         if result["won"] and color == "green":
             await _announce(message.channel, f"🟢 <@{interaction.user.id}> ha acertado el verde en la ruleta: **+{result['payout']} ec**.", interaction.user.id)
     finally:
-        session.busy = False
+        session.busy, session.shown = False, None
         session.touched = time.monotonic()
         with suppress(discord.HTTPException):
             await _show(bot, guild, message, session)
@@ -1024,6 +1039,7 @@ async def _pull(interaction: discord.Interaction, message: discord.Message, sess
     if not count:
         await _ephemeral(interaction, f"No te quedan tiradas de gacha. Compra 1 ({gp.PULL_PRICE} ec) o la oferta de {gp.PACK_SIZE} ({gp.PACK_PRICE} ec).")
         return
+    _freeze(session, store, guild.id, interaction.user.id)
     session.busy, session.last = True, None
     await interaction.response.edit_message(view=build_banner_view(guild, store, session))
     try:
@@ -1102,6 +1118,7 @@ async def _blackjack(interaction: discord.Interaction, message: discord.Message,
         await _ephemeral(interaction, "Espera a que terminen de repartir.")
         return
     before = store.bj_hand(guild.id, interaction.user.id)
+    coins_before = int(store.user(guild.id, interaction.user.id)["coins"])
     if action == "deal":
         hand = store.bj_deal(guild.id, interaction.user.id, session.bj_bet)
     else:
@@ -1109,6 +1126,10 @@ async def _blackjack(interaction: discord.Interaction, message: discord.Message,
     if "error" in hand:
         await _ephemeral(interaction, f"❌ {hand['error']}")
         return
+    # Lo apostado ya se ve descontado; lo ganado, cuando acaba el reparto.
+    stake = int(hand["bet"]) - (int(before["bet"]) if before and action != "deal" else 0)
+    _freeze(session, store, guild.id, interaction.user.id)
+    session.shown["coins"] = max(0, coins_before - stake)  # type: ignore[index]
     session.busy, session.last = True, None
     await interaction.response.edit_message(view=build_banner_view(guild, store, session))
     try:
