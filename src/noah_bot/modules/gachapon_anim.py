@@ -1156,81 +1156,6 @@ def render_coin(won: bool, low_label: str, seed: int | None = None, high_label: 
 
 
 # ---------------------------------------------------------------------------
-# Tirada ×5: varias cartas boca abajo que se giran una a una
-
-
-MULTI_SLOT = 92  # separación entre cartas
-
-
-def render_multi(cards: list[dict[str, Any]], seed: int | None = None) -> Animation:
-    """`cards`: [{"rgb", "big", "name", "sub", "stars", "top", "image"}]. Entran boca abajo,
-    se giran de una en una (la mejor, la última y con más ceremonia) y la mejor brilla."""
-    rng = random.Random(seed)
-    n = len(cards)
-    best = max(range(n), key=lambda i: (cards[i].get("level", 0), cards[i].get("top", False)))
-    order = [i for i in range(n) if i != best] + [best]
-    backs = art.mini_card((0, 0, 0), "", "", "", 0, False, None, True)
-    faces = [art.mini_card(c["rgb"], c.get("big", ""), c["name"], c["sub"], c.get("stars", 0), c.get("top", False), c.get("image")) for c in cards]
-    x0 = W / 2 - (n - 1) * MULTI_SLOT / 2
-    cy = H / 2 - 6
-    t_in, gap = 520, 430
-    flips = {idx: t_in + 150 + k * gap + (260 if k == n - 1 and n > 1 else 0) for k, idx in enumerate(order)}
-    t_end = max(flips.values()) + 1200
-    film = _Film()
-    ambient = drifting(rng, 10)
-    pops: list[Shard] = []
-    flash, flash_rgb = 0.0, MOON
-    done: set[int] = set()
-    dt = FRAME_MS / 1000
-    for now in range(0, t_end + 1, FRAME_MS):
-        bg = background(now, halo=(W / 2, cy, 210, 0.22))
-        light = Light()
-        drift(ambient, light, dt, 0.5)
-        layers = []
-        for i in range(n):
-            # Entrada: caen desde arriba una detrás de otra.
-            appear = (now - i * 70) / t_in
-            if appear <= 0:
-                continue
-            y = cy - (1 - back(min(1.0, appear))) * 60
-            flip_at = flips[i]
-            if now < flip_at:
-                piece, sx = backs, 1.0
-                if flip_at - now < 200:  # tiembla antes de girarse
-                    sx = 1.0
-                    y += math.sin(now / 25) * 1.5
-            else:
-                f = (now - flip_at) / 220
-                if f < 0.5:
-                    piece, sx = backs, max(0.05, 1 - f * 2)
-                else:
-                    piece, sx = faces[i], max(0.05, min(1.0, (f - 0.5) * 2))
-                if f >= 0.5 and i not in done:
-                    done.add(i)
-                    c = cards[i]
-                    pops += burst(rng, x0 + i * MULTI_SLOT, cy, 50 if i == best else 18, 300 if i == best else 160,
-                                  colors=(c["rgb"], c["rgb"], *SHARD_COLORS), gravity=50)
-                    if i == best:
-                        flash, flash_rgb = 0.45, c["rgb"]
-            scale_k = 1.0
-            if i == best and i in done:
-                scale_k = 1 + 0.12 * back(min(1.0, (now - flips[i]) / 420))
-            w = max(2, int(piece.width * sx * scale_k))
-            h = int(piece.height * scale_k)
-            img = piece.resize((w, h), Image.Resampling.BILINEAR)
-            if i in done and i != best and now > flips[best] + 200:
-                img.putalpha(img.getchannel("A").point(lambda v: int(v * 0.6)))
-            layers.append((img, (int(x0 + i * MULTI_SLOT - w / 2), int(y - h / 2))))
-            if i == best and i in done:
-                add_glow(bg, x0 + i * MULTI_SLOT, cy, 90, cards[i]["rgb"], 0.35)
-        fly(pops, light, dt)
-        frame = compose(bg, light, flash=flash, flash_rgb=flash_rgb, layers=layers)
-        flash = max(0.0, flash - dt * 2)
-        film.add(frame)
-    return film.finish([c["rgb"] for c in cards])
-
-
-# ---------------------------------------------------------------------------
 # Blackjack: «Foco» mientras juegas y «Duelo» cuando entra el crupier
 
 
@@ -1463,3 +1388,411 @@ def render_bj_still(bet: int) -> bytes:
     _bj_chip(frame, 66, 46, f"{bet} ec", BJ_GOLD)
     art._text_center(ImageDraw.Draw(frame), W / 2, H - BAR + 3, "Elige la apuesta y pulsa Repartir", art._font(12, bold=False), (176, 182, 200))
     return art._png(frame)
+
+
+# ---------------------------------------------------------------------------
+# Súper tirada ×5 del gacha: cinco estrellas caen, suben de rareza a la vez, cada una
+# explota en su carta y la mejor se guarda para el final.
+
+
+SUPER_SLOT = 92
+
+
+def _super_label(frame: Image.Image, text: str, rgb, k: float, y: float = 46, size: int = 30) -> None:
+    """Rótulo grande que aparece con un golpe («¡ÉPICO!») y se desvanece."""
+    if k <= 0:
+        return
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    art._text_center(ImageDraw.Draw(layer), W / 2, y, text, art._font(size), tuple(rgb) + (int(255 * min(1.0, k)),))
+    glow = layer.filter(ImageFilter.GaussianBlur(8))
+    frame.paste(glow, (0, 0), glow)
+    frame.paste(layer, (0, 0), layer)
+
+
+def render_super_gacha(cfg: dict[str, Any], pulls: list[dict[str, Any]], seed: int | None = None) -> Animation:
+    """`pulls`: [{"rarity", "name", "sub", "image", "big"}]. Una tirada de golpe que se
+    siente como cinco: caen, cargan juntas, suben de rareza y revientan una a una."""
+    rng = random.Random(seed)
+    n = len(pulls)
+    colors = [hex_to_rgb(level["color"]) for level in levels(cfg)]
+    names = [level["name"] for level in levels(cfg)]
+    targets = [rarity_level(cfg, p["rarity"]) for p in pulls]
+    best = max(range(n), key=lambda i: (targets[i], i))
+    top_level = max(targets)
+    xs = [W / 2 + (i - (n - 1) / 2) * SUPER_SLOT for i in range(n)]
+    cy = H / 2 - 10
+    cards = [
+        art.mini_card(colors[targets[i]], p.get("big", ""), p["name"], p.get("sub", ""), int(rarity(cfg, p["rarity"])["stars"]),
+                      p["rarity"] == DEST_ID, p.get("image"))
+        for i, p in enumerate(pulls)
+    ]
+    # Tiempos: caída, subidas de rareza (la última más larga), a veces una falsa alarma y las revelaciones.
+    falls = [i * 130 + rng.randrange(0, 60, 10) for i in range(n)]
+    fall_ms = 560
+    t = max(falls) + fall_ms + 300
+    ups: list[tuple[int, int, int]] = []
+    for lvl in range(1, top_level + 1):
+        hold = (1300 if lvl >= 3 else 1050) if lvl == top_level else 560
+        ups.append((t, t + hold, lvl))
+        t += hold + 240
+    fizz = None
+    if top_level < len(colors) - 1 and rng.random() < 0.45:
+        fizz = (t, t + 900)  # la mejor intenta subir otra vez... y no
+        t += 1100
+    order = sorted(range(n), key=lambda i: (targets[i], i))
+    order.remove(best)
+    order.append(best)
+    reveal: dict[int, int] = {}
+    t += 150
+    for k, i in enumerate(order):
+        if k == n - 1 and n > 1:
+            t += 700  # pausa: la mejor tiembla sola
+        reveal[i] = t
+        t += 340
+    t_end = t + 1500
+
+    film = _Film()
+    ambient = drifting(rng, 12)
+    trails: list[list[tuple[float, float]]] = [[] for _ in range(n)]
+    shown_level = [0] * n
+    orbit: list[list[list[float]]] = [[] for _ in range(n)]
+    rings: list[tuple[int, float, float, tuple[int, int, int]]] = []
+    particles: list[Shard] = []
+    spirals: list[list[float]] = []
+    fired: set[Any] = set()
+    flash, flash_rgb = 0.0, MOON
+    label: tuple[str, tuple[int, int, int], int] | None = None
+    dt = FRAME_MS / 1000
+    for now in range(0, t_end + 1, FRAME_MS):
+        light = Light()
+        drift(ambient, light, dt, 0.5)
+        reached = max(shown_level)
+        bg = background(now, halo=(W / 2, cy, 230, 0.12 + 0.3 * reached / max(1, len(colors) - 1)))
+        shake = 0.0
+        # Subidas de rareza.
+        charging_level = None
+        for s, at, lvl in ups:
+            if s <= now < at:
+                charging_level = (lvl, (now - s) / (at - s))
+            if now >= at and ("up", lvl) not in fired:
+                fired.add(("up", lvl))
+                flash, flash_rgb = 0.3 + 0.08 * lvl, colors[lvl]
+                label = (f"¡{names[lvl].upper()}!", colors[lvl], now)
+                for i in range(n):
+                    if targets[i] >= lvl:
+                        shown_level[i] = lvl
+                        rings.append((now, xs[i], cy, colors[lvl]))
+                        particles += burst(rng, xs[i], cy, 14 + 4 * lvl, 200, colors=(colors[lvl], colors[lvl], *SHARD_COLORS[:2]))
+                        for _ in range(3):
+                            orbit[i].append([rng.random() * math.tau, 18 + lvl * 3 + rng.uniform(-2, 2), rng.uniform(2, 3.2), lvl])
+        if fizz and fizz[1] <= now and "fizz" not in fired:
+            fired.add("fizz")
+            for o in orbit[best][len(orbit[best]) // 2:]:
+                particles.append(Shard(xs[best] + math.cos(o[0]) * o[1], cy + math.sin(o[0]) * o[1], math.cos(o[0]) * 20, 10, 2.2, o[0], 2,
+                                       (120, 124, 136), 1.0, 0.8, 0.5, 120))
+            orbit[best] = orbit[best][: len(orbit[best]) // 2]
+        if charging_level:
+            lvl, p = charging_level
+            shake = max(shake, p * p * (4 if lvl == top_level else 2.5))
+            if rng.random() < 0.9:
+                for i in range(n):
+                    if targets[i] >= lvl and rng.random() < 0.5:
+                        spirals.append([i, rng.random() * math.tau, rng.uniform(55, 80)])
+        fizzing = fizz is not None and fizz[0] <= now < fizz[1]
+        if fizzing:
+            p = (now - fizz[0]) / (fizz[1] - fizz[0])
+            shake = max(shake, p * p * 3)
+            if rng.random() < 0.7:
+                spirals.append([best, rng.random() * math.tau, rng.uniform(55, 80)])
+        last_wait = n > 1 and reveal[best] - 700 <= now < reveal[best]
+        if last_wait:
+            p = (now - (reveal[best] - 700)) / 700
+            shake = max(shake, p * p * 5)
+            if rng.random() < 0.9:
+                spirals.append([best, rng.random() * math.tau, rng.uniform(60, 90)])
+        for sp in spirals[:]:
+            sp[2] -= 160 * dt
+            sp[1] += 3.2 * dt
+            if sp[2] < 8 or now >= reveal[int(sp[0])]:
+                spirals.remove(sp)
+                continue
+            i = int(sp[0])
+            points = [(xs[i] + math.cos(sp[1] - j * 0.12) * (sp[2] + j * 3), cy + math.sin(sp[1] - j * 0.12) * (sp[2] + j * 3) * 0.85) for j in range(8)]
+            wisp(light, points[::-1], mix(MOON, colors[shown_level[i]], 0.6), 0.7, 1.2)
+
+        layers = []
+        for i in range(n):
+            start = falls[i]
+            if now < start:
+                continue
+            color = colors[shown_level[i]]
+            if now < start + fall_ms:  # cae como un cometa desde arriba a la derecha
+                e = ease_out((now - start) / fall_ms, 2.2)
+                p0, p1 = (xs[i] + 170, -40), (xs[i] + 120, cy - 40)
+                x = (1 - e) ** 2 * p0[0] + 2 * (1 - e) * e * p1[0] + e * e * xs[i]
+                y = (1 - e) ** 2 * p0[1] + 2 * (1 - e) * e * p1[1] + e * e * cy
+                trails[i].append((x, y))
+                del trails[i][:-14]
+                if len(trails[i]) > 2:
+                    wisp(light, trails[i], MOON, 1.0, 2.5)
+                add_glow(bg, x, y, 22, MOON, 0.9)
+                continue
+            if ("land", i) not in fired:
+                fired.add(("land", i))
+                rings.append((now, xs[i], cy, MOON))
+                particles += burst(rng, xs[i], cy, 10, 140)
+            if now < reveal[i]:
+                lvl_now = shown_level[i]
+                able = charging_level is None or targets[i] >= charging_level[0]
+                dim = 1.0 if able or charging_level is None else 0.45
+                if last_wait:
+                    dim = 1.0 if i == best else 0.4
+                grow = 0.0
+                if charging_level and targets[i] >= charging_level[0]:
+                    grow = charging_level[1] * 5
+                if (fizzing or last_wait) and i == best:
+                    grow = 7 * ((now - (fizz[0] if fizzing else reveal[best] - 700)) / (900 if fizzing else 700))
+                jitter = shake * (1.0 if dim > 0.5 else 0.2)
+                ox = xs[i] + (rng.random() - 0.5) * jitter
+                oy = cy + (rng.random() - 0.5) * jitter
+                radius = 8 + lvl_now * 1.6 + grow + math.sin(now / 110 + i) * 1.2
+                add_glow(bg, ox, oy, radius * 4.5, color if lvl_now else MOON, 0.75 * dim)
+                add_glow(bg, ox, oy, radius * 1.7, MOON, 0.85 * dim)
+                core = radius * 0.45
+                light.draw.ellipse((ox - core, oy - core, ox + core, oy + core), fill=scale(MOON, dim))
+                for o in orbit[i]:
+                    o[0] += o[2] * (2.4 if grow else 1.0) * dt
+                    Shard(ox + math.cos(o[0]) * o[1], oy + math.sin(o[0]) * o[1] * 0.6, 0, 0, 2.6, o[0] * 2, 0, colors[int(o[3])]).draw(light, dim)
+                continue
+            if ("reveal", i) not in fired:
+                fired.add(("reveal", i))
+                big = i == best
+                rings.append((now, xs[i], cy, color))
+                particles += burst(rng, xs[i], cy, 110 if big else 36, 420 if big else 230,
+                                   colors=(color, color, *SHARD_COLORS), gravity=60)
+                if big:
+                    flash, flash_rgb = 0.4 + 0.05 * targets[i], color
+                    rings.append((now + 110, xs[i], cy, MOON))
+                    if targets[i] >= 2:
+                        label = (f"¡{names[targets[i]].upper()}!", color, now)
+                else:
+                    flash, flash_rgb = max(flash, 0.12), color
+            u = (now - reveal[i]) / 420
+            final_scale = 1.12 if i == best and n > 1 and now > reveal[best] else 1.0
+            k = (0.35 + 0.65 * back(u)) * final_scale
+            card = cards[i]
+            piece = card.resize((max(1, int(card.width * k)), max(1, int(card.height * k))), Image.Resampling.BILINEAR)
+            if n > 1 and now >= reveal[best] and i != best:
+                piece.putalpha(piece.getchannel("A").point(lambda v: int(v * 0.72)))
+            layers.append((piece, (int(xs[i] - piece.width / 2), int(cy - piece.height / 2))))
+            if i == best and now >= reveal[best]:
+                add_glow(bg, xs[i], cy, 120, color, 0.35 + 0.1 * math.sin(now / 160))
+        if now >= reveal[best]:
+            shake = max(shake, 6 * max(0.0, 1 - (now - reveal[best]) / 350))
+
+        for ring in rings[:]:
+            start, rx, ry, rgb = ring
+            if now < start:
+                continue
+            r = (now - start) * 0.22
+            a = 1 - r / 110
+            if a <= 0:
+                rings.remove(ring)
+                continue
+            light.draw.ellipse((rx - r, ry - r * 0.8, rx + r, ry + r * 0.8), outline=scale(rgb, a), width=max(1, int(3 * a)))
+        fly(particles, light, dt)
+        tension = 0.0
+        if charging_level and charging_level[0] == top_level:
+            tension = charging_level[1]
+        if last_wait:
+            tension = (now - (reveal[best] - 700)) / 700
+        frame = compose(bg, light, flash=flash, flash_rgb=flash_rgb, layers=layers, bars=1 + 0.6 * tension)
+        flash = max(0.0, flash - dt * 2.2)
+        _super_label(frame, f"SÚPER TIRADA ×{n}", (176, 182, 200), min(1.0, now / 400) * 0.8, y=BAR + 6, size=11)
+        if label is not None:
+            age = now - label[2]
+            if age < 900:
+                k = min(1.0, age / 120) * (1.0 if age < 600 else max(0.0, 1 - (age - 600) / 300))
+                _super_label(frame, label[0], label[1], k, y=BAR + 24, size=int(26 + 6 * max(0.0, 1 - age / 160)))
+        film.add(_shake(frame, rng, shake))
+    return film.finish(colors)
+
+
+# ---------------------------------------------------------------------------
+# Tirada ×5 de la cinta: tragaperras de cinco rodillos que paran uno a uno, con el mejor
+# al final, y el boost empujando su rodillo.
+
+
+REEL5_PITCH = 92  # entre rodillos
+REEL5_STEP = 112  # entre casillas de un rodillo
+REEL5_SPEED = 15.0  # casillas por segundo a toda velocidad
+
+
+def render_super_reel(cfg: dict[str, Any], rolls: list[dict[str, Any]], big: str, small: str, seed: int | None = None) -> Animation:
+    """`rolls`: [{"reward", "boost", "shift"}] (lo que devuelve `roll_roulette`)."""
+    rng = random.Random(seed)
+    n = len(rolls)
+    xs = [W / 2 + (i - (n - 1) / 2) * REEL5_PITCH for i in range(n)]
+    pay_y = H / 2 - 8
+    targets = [rarity_level(cfg, r["reward"]["rarity"]) for r in rolls]
+    best = max(range(n), key=lambda i: (targets[i], bool(rolls[i].get("boost")), i))
+    order = sorted(range(n), key=lambda i: (targets[i], i))
+    order.remove(best)
+    order.append(best)
+    stop: dict[int, int] = {}
+    decel: dict[int, int] = {}
+    t = 1500
+    for k, i in enumerate(order):
+        last = k == n - 1 and n > 1
+        decel[i] = 1500 if last else 650
+        if last:
+            t += 500
+        stop[i] = t
+        t += 420
+    columns = []
+    for i, roll in enumerate(rolls):
+        p_start = REEL5_SPEED * (stop[i] - decel[i]) / 1000
+        land = int(round(p_start + REEL5_SPEED * decel[i] / 1000 / 2.5)) + 1
+        keys = [art._visual_pick(cfg, rng) for _ in range(land + 6)]
+        for j, key in enumerate(keys):
+            while key["kind"] == "boost" and any(r["kind"] != "boost" for r in cfg["roulette"]):
+                key = keys[j] = art._visual_pick(cfg, rng)
+        shift = int(roll.get("shift") or 0) if roll.get("boost") else 0
+        if shift:
+            keys[land] = roll["boost"]
+        keys[land + shift] = roll["reward"]
+        columns.append({"keys": keys, "land": land, "shift": shift, "p_start": p_start})
+    boost_ms, push_ms = 520, 480
+    done_at = {i: stop[i] + (boost_ms + push_ms if columns[i]["shift"] else 0) for i in range(n)}
+    t_all = max(done_at.values())
+    t_end = t_all + 1700
+
+    def position(i: int, now: int) -> float:
+        col = columns[i]
+        start = stop[i] - decel[i]
+        if now < start:
+            return REEL5_SPEED * now / 1000
+        if now < stop[i]:
+            u = (now - start) / decel[i]
+            return col["p_start"] + (col["land"] - col["p_start"]) * ease_out(u, 2.5)
+        if col["shift"] and now >= stop[i] + boost_ms:
+            u = (now - stop[i] - boost_ms) / push_ms
+            return col["land"] + col["shift"] * back(u)
+        settle = (now - stop[i]) / 160
+        return col["land"] + (0.12 * math.sin(settle * math.pi) if settle < 1 else 0.0)
+
+    film = _Film()
+    ambient = drifting(rng, 10)
+    particles: list[Shard] = []
+    rings: list[tuple[int, float, float, tuple[int, int, int]]] = []
+    fired: set[Any] = set()
+    flash, flash_rgb = 0.0, MOON
+    dt = FRAME_MS / 1000
+    last_p = [0.0] * n
+    for now in range(0, t_end + 1, FRAME_MS):
+        light = Light()
+        drift(ambient, light, dt, 0.45)
+        waiting_best = n > 1 and stop[best] - decel[best] <= now < stop[best]
+        tension = (now - (stop[best] - decel[best])) / decel[best] if waiting_best else 0.0
+        bg = background(now, halo=(W / 2, pay_y, 220, 0.14 + 0.25 * tension))
+        layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        shake = 0.0
+        for i in range(n):
+            col = columns[i]
+            p = position(i, now)
+            speed = abs(p - last_p[i]) / dt
+            last_p[i] = p
+            stopped = now >= stop[i]
+            final = now >= done_at[i]
+            win = col["land"] + col["shift"]
+            dim_col = 0.45 if waiting_best and i != best else 1.0
+            base = int(math.floor(p))
+            for j in range(base - 2, base + 3):
+                if not 0 <= j < len(col["keys"]):
+                    continue
+                y = pay_y + (j - p) * REEL5_STEP
+                dist = abs(y - pay_y) / REEL5_STEP
+                if dist > 1.6:
+                    continue
+                alpha = max(0.0, 1 - dist * 0.62) * dim_col
+                lit = final and j == win
+                if lit:
+                    alpha = 1.0
+                elif final:
+                    alpha *= 0.55
+                tile = art._tile_for(cfg, col["keys"][j], max(0.1, alpha), lit)
+                if lit and i == best and n > 1:
+                    pop = 1 + 0.12 * back((now - done_at[i]) / 380)
+                    tile = tile.resize((int(tile.width * pop), int(tile.height * pop)), Image.Resampling.BILINEAR)
+                if speed > 6 and not stopped:  # estela al girar rápido
+                    ghost = art._tile_for(cfg, col["keys"][j], max(0.1, round(alpha * 0.35, 1)), False)
+                    layer.alpha_composite(ghost, (int(xs[i] - ghost.width / 2), int(y + REEL5_STEP * 0.22 - ghost.height / 2)))
+                layer.alpha_composite(tile, (int(xs[i] - tile.width / 2), int(y - tile.height / 2)))
+            # Golpe al parar, boost y premio.
+            reward_rgb = hex_to_rgb(rarity(cfg, rolls[i]["reward"]["rarity"])["color"])
+            if stopped and ("stop", i) not in fired:
+                fired.add(("stop", i))
+                landed = col["keys"][col["land"]]
+                rgb = BOOST_RGB if col["shift"] else hex_to_rgb(rarity(cfg, landed["rarity"])["color"])
+                rings.append((now, xs[i], pay_y, rgb))
+                particles += burst(rng, xs[i], pay_y, 16, 170, colors=(rgb, rgb, *SHARD_COLORS[:2]))
+                shake = max(shake, 2.5)
+                if col["shift"]:
+                    flash, flash_rgb = 0.35, BOOST_RGB
+            if final and ("win", i) not in fired:
+                fired.add(("win", i))
+                rare = is_rare(cfg, rolls[i]["reward"]["rarity"])
+                big_one = i == best and n > 1
+                particles += burst(rng, xs[i], pay_y, 80 if big_one else 34 if rare else 20, 380 if big_one else 240,
+                                   colors=(reward_rgb, reward_rgb, *SHARD_COLORS), gravity=60)
+                rings.append((now, xs[i], pay_y, reward_rgb))
+                if big_one:
+                    flash, flash_rgb = 0.5 + (0.2 if rare else 0), reward_rgb
+                    shake = max(shake, 6)
+                elif rare:
+                    flash, flash_rgb = max(flash, 0.25), reward_rgb
+            if final:
+                add_glow(bg, xs[i], pay_y, 60 if i != best else 95, reward_rgb, 0.3 if i != best else 0.45)
+            if col["shift"] and stop[i] <= now < stop[i] + boost_ms + push_ms:
+                k = min(1.0, (now - stop[i]) / 150)
+                _boost_tag = (xs[i], pay_y - REEL5_STEP / 2 - 6, k)
+                tag = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+                td = ImageDraw.Draw(tag)
+                f = art._font(11)
+                text = f"BOOST +{col['shift']}"
+                tw = td.textlength(text, font=f) + 14
+                td.rounded_rectangle((xs[i] - tw / 2, _boost_tag[1] - 10, xs[i] + tw / 2, _boost_tag[1] + 10), 9,
+                                     fill=(12, 13, 16, int(230 * k)), outline=BOOST_RGB + (int(255 * k),))
+                art._text_center(td, xs[i], _boost_tag[1] - 7, text, f, BOOST_RGB + (int(255 * k),))
+                layer.alpha_composite(tag)
+        if waiting_best:
+            shake = max(shake, tension * tension * 3)
+            if rng.random() < 0.8:
+                a = rng.random() * math.tau
+                r = rng.uniform(80, 130)
+                sx, sy = xs[best] + math.cos(a) * r, pay_y + math.sin(a) * r * 0.7
+                particles.append(Shard(sx, sy, (xs[best] - sx) * 1.4, (pay_y - sy) * 1.4, rng.uniform(1.6, 3), rng.random() * 6,
+                                       rng.uniform(-6, 6), rng.choice(SHARD_COLORS), 1.0, 1.1, 1.0))
+        bg = under(bg, layer)
+        # Línea de premio: dos flechas a los lados y un marco tenue.
+        k_line = 0.55 + 0.45 * (tension if waiting_best else 1.0 if now >= t_all else 0.0)
+        for x_edge, d in ((10, 1), (W - 10, -1)):
+            light.draw.polygon([(x_edge, pay_y - 9), (x_edge, pay_y + 9), (x_edge + 9 * d, pay_y)], fill=scale(RIBBON, 1.3 * k_line))
+        light.draw.line((22, pay_y - REEL5_STEP / 2 + 4, W - 22, pay_y - REEL5_STEP / 2 + 4), fill=scale(RIBBON, 0.45 * k_line), width=1)
+        light.draw.line((22, pay_y + REEL5_STEP / 2 - 4, W - 22, pay_y + REEL5_STEP / 2 - 4), fill=scale(RIBBON, 0.45 * k_line), width=1)
+        for ring in rings[:]:
+            start, rx, ry, rgb = ring
+            r = (now - start) * 0.16
+            a = 1 - r / 55
+            if a <= 0:
+                rings.remove(ring)
+                continue
+            light.draw.rounded_rectangle((rx - 44 - r, ry - 52 - r, rx + 44 + r, ry + 52 + r), 10, outline=scale(rgb, a), width=max(1, int(3 * a)))
+        fly(particles, light, dt)
+        frame = compose(bg, light, flash=flash, flash_rgb=flash_rgb, bars=1 + 0.6 * tension)
+        flash = max(0.0, flash - dt * 2.2)
+        if now >= t_all:
+            best_rgb = hex_to_rgb(rarity(cfg, rolls[best]["reward"]["rarity"])["color"])
+            art._pill(frame, best_rgb, big, small, max(0.0, (now - t_all - 300) / 350))
+        film.add(_shake(frame, rng, shake))
+    return film.finish([hex_to_rgb(level["color"]) for level in levels(cfg)] + [BOOST_RGB])

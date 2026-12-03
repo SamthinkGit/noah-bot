@@ -774,23 +774,25 @@ def _reel_history(cfg: dict[str, Any], roll: dict[str, Any]) -> str:
     return text
 
 
-def _reel_card(store: gp.GachaponStore, cfg: dict[str, Any], roll: dict[str, Any]) -> dict[str, Any]:
-    """Carta de la tirada ×5 para una tirada de cinta."""
-    reward, given = roll["reward"], roll["given"]
-    rar = gp.rarity(cfg, reward["rarity"])
-    is_object = bool(given.get("object"))
-    if reward["kind"] == "coins" or (reward["kind"] == "object" and not is_object):
-        big, name = f"+{given.get('coins', 0)}", "ecos"
-    elif is_object:
-        big, name = "", given["name"]
-    else:
-        big, name = gp.roulette_label(cfg, reward), gp.roulette_name(cfg, reward)
-    return {
-        "rgb": gp.hex_to_rgb(rar["color"]), "big": big, "name": name,
-        "sub": rar["name"] + (" · boost" if roll.get("boost") else ""), "stars": int(rar["stars"]),
-        "top": gp.is_rare(cfg, reward["rarity"]), "image": store.object_image(given["object"]) if is_object else None,
-        "level": gp.rarity_level(cfg, reward["rarity"]),
-    }
+def _reel_summary(cfg: dict[str, Any], rolls: list[dict[str, Any]]) -> str:
+    """«+38 ec · +2 tiradas · 1 objeto · Boosted Ticket»: lo que da la tirada ×5 en total."""
+    coins = sum(int(r["given"].get("coins", 0)) for r in rolls)
+    counts: dict[str, int] = {}
+    for roll in rolls:
+        kind = roll["reward"]["kind"]
+        if kind in REEL_UNITS:
+            counts[kind] = counts.get(kind, 0) + int(roll["reward"].get("n", 1)) * int(roll["given"].get("mult", 1))
+        elif kind in ("object", "ticket", "don", "item") and not (kind == "object" and not roll["given"].get("object")):
+            counts[kind] = counts.get(kind, 0) + 1
+    parts = [f"+{coins} ec"] if coins else []
+    names = {"spins": ("tirada", "tiradas"), "gacha": ("gacha", "gachas"), "pity": ("de pity", "de pity"),
+             "recharge": ("recarga", "recargas"), "object": ("objeto", "objetos"), "ticket": ("Boosted Ticket", "Boosted Tickets"),
+             "don": (f"{gp.TICKET_MULT} o nada", f"{gp.TICKET_MULT} o nada"), "item": ("premio especial", "premios especiales")}
+    for kind, (one, many) in names.items():
+        if counts.get(kind):
+            n = counts[kind]
+            parts.append(f"+{n} {one if n == 1 else many}" if kind in REEL_UNITS else f"{n} {one if n == 1 else many}" if n > 1 else one)
+    return " · ".join(parts) or "¡Suerte la próxima!"
 
 
 async def _play(interaction: discord.Interaction, message: discord.Message, session: Session, animation: anim.Animation, gif_name: str) -> None:
@@ -866,8 +868,7 @@ async def _spin_multi(interaction: discord.Interaction, message: discord.Message
         pity_added = store.claim_daily_pity(guild.id, interaction.user.id)
         rolls = [store.roll_roulette(guild.id, interaction.user.id) for _ in range(count)]
         cfg = rolls[-1]["config"]
-        cards = [_reel_card(store, cfg, roll) for roll in rolls]
-        animation = await asyncio.to_thread(anim.render_multi, cards)
+        animation = await asyncio.to_thread(anim.render_super_reel, cfg, rolls, f"Tirada ×{count}", _reel_summary(cfg, rolls))
         await _play(interaction, message, session, animation, "cinta.gif")
         session.double = sum(1 for roll in rolls if roll["reward"]["kind"] == "don")
         lines = [f"**Tirada ×{count}**"] + [_roulette_line(cfg, roll) for roll in rolls]
@@ -1002,13 +1003,13 @@ def _gacha_history(cfg: dict[str, Any], result: dict[str, Any]) -> str:
 
 
 def _gacha_card(store: gp.GachaponStore, cfg: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
+    """Una carta de la súper tirada ×5 del gacha."""
     rar = gp.rarity(cfg, result["rarity"])
     plain_coins = result["coins"] and not (result.get("object") or result.get("cosmetic"))
     return {
-        "rgb": gp.hex_to_rgb(rar["color"]), "big": f"+{result['coins']}" if plain_coins else "",
-        "name": result["name"], "sub": result.get("set") or rar["name"], "stars": int(rar["stars"]),
-        "top": result["rarity"] == gp.DEST_ID, "image": store.object_image(result["object"]) if result.get("object") else None,
-        "level": gp.rarity_level(cfg, result["rarity"]),
+        "rarity": result["rarity"], "big": f"+{result['coins']}" if plain_coins else "",
+        "name": result["name"], "sub": result.get("set") or rar["name"],
+        "image": store.object_image(result["object"]) if result.get("object") else None,
     }
 
 
@@ -1032,8 +1033,8 @@ async def _pull(interaction: discord.Interaction, message: discord.Message, sess
         if many and count == gp.MULTI_MAX:
             store.track_event(guild.id, interaction.user.id, "gacha_multi")
         if many:
-            cards = [_gacha_card(store, cfg, result) for result in results]
-            animation = await asyncio.to_thread(anim.render_multi, cards)
+            pulls = [_gacha_card(store, cfg, result) for result in results]
+            animation = await asyncio.to_thread(anim.render_super_gacha, cfg, pulls)
             await _play(interaction, message, session, animation, "gacha.gif")
             lines = [f"**Tirada ×{count}**"] + [_gacha_line(cfg, result) for result in results]
             lines.append(f"-# Pity {gp_fmt(results[-1]['pity'])}/{cfg['hard_pity']}")
