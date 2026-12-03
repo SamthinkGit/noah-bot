@@ -800,7 +800,9 @@ async def _play(interaction: discord.Interaction, message: discord.Message, sess
     """Pone el GIF en la pantalla, espera a que termine y deja la imagen final."""
     session.screen = (gif_name, animation.gif)
     await message.edit(view=build_banner_view(interaction.guild, _store(interaction.client), session), attachments=await _screen_files(session))  # type: ignore[arg-type]
-    await asyncio.sleep(animation.duration_ms / 1000 + 1.2)
+    # Discord tarda en bajar el GIF a cada móvil/PC: margen según lo que pese, para que no
+    # se cambie por la imagen final antes de que a la gente le haya dado tiempo a verlo.
+    await asyncio.sleep(animation.duration_ms / 1000 + 1.5 + len(animation.gif) / 1_000_000)
     session.screen = (gif_name.replace(".gif", ".png"), animation.still)
 
 

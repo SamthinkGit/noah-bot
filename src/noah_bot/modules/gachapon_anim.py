@@ -49,7 +49,10 @@ W, H = art.W, art.H
 FRAME_MS = 70  # ~14 fps; los GIF solo admiten múltiplos de 10 ms
 HOLD_MS = 2200  # el último fotograma se queda quieto
 MIST_STEP_MS = FRAME_MS * 3  # la niebla avanza cada 3 fotogramas: apenas se nota y el GIF pesa menos
-GIF_COLORS = 255  # uno libre; con menos, los halos se ven a anillos (no hay tramado)
+GIF_COLORS = 254  # el 255 es el transparente («igual que antes»); con menos, los halos se ven a anillos
+GIF_TRANSPARENT = 255
+GIF_SCALE = 0.8  # el GIF se manda más pequeño que el dibujo (384×240): pesa menos y llega antes a Discord
+GIF_FUZZ = 8  # cambios de color menores que esto no se vuelven a mandar (niebla, halos): mucho menos peso
 INK = np.array([8, 9, 13], dtype=np.float32)
 INK2 = np.array([20, 21, 29], dtype=np.float32)
 MIST = np.array([70, 73, 88], dtype=np.float32)
@@ -304,7 +307,14 @@ def back(u: float) -> float:
 def _gif(frames: list[Image.Image], durations: list[int], accents=()) -> bytes:
     """Una paleta para todo el GIF, sacada de fotogramas repartidos y de una franja con los
     colores de acento (cristales, cinta, rareza) para que no se pierdan. Sin tramado: pesa
-    la mitad y con tanta niebla no se notan los escalones."""
+    la mitad y con tanta niebla no se notan los escalones.
+
+    Para que pese poco (y Discord lo enseñe a tiempo): se reduce a GIF_SCALE, y cada fotograma
+    solo manda los píxeles que cambian de verdad; el resto va transparente y se ve el anterior."""
+    if GIF_SCALE != 1.0:
+        size = (round(W * GIF_SCALE), round(H * GIF_SCALE))
+        frames = [frame.resize(size, Image.Resampling.LANCZOS) for frame in frames]
+    fw, fh = frames[0].size
     # Además de fotogramas repartidos, los más brillantes (destellos, estallidos): si no,
     # se quedan sin tonos y se ven a escalones.
     brightness = [sum(ImageStat.Stat(frame.resize((48, 30))).mean) for frame in frames]
@@ -312,7 +322,7 @@ def _gif(frames: list[Image.Image], durations: list[int], accents=()) -> bytes:
     picks = frames[:: max(1, len(frames) // 20)] + [frames[i] for i in brightest] + frames[-6:]
     cols = 5
     rows = math.ceil(len(picks) / cols)
-    tw, th = W // 2, H // 2
+    tw, th = fw // 2, fh // 2
     colors = [*SHARD_COLORS, RIBBON, MOON, *accents]
     mosaic = Image.new("RGB", (tw * cols, th * rows + th * 2))
     for i, frame in enumerate(picks):
@@ -324,10 +334,28 @@ def _gif(frames: list[Image.Image], durations: list[int], accents=()) -> bytes:
             x0 = (ci * 6 + li) * cell
             draw.rectangle((x0, th * rows, x0 + cell, th * rows + th * 2), fill=scale(rgb, k))
     palette = mosaic.quantize(colors=GIF_COLORS, method=Image.Quantize.MEDIANCUT)
-    paletted = [frame.quantize(palette=palette, dither=Image.Dither.NONE) for frame in frames]
+    rgb = palette.getpalette()[: GIF_COLORS * 3]
+    rgb += [0, 0, 0] * (256 - len(rgb) // 3)
+    lut = np.array(rgb, dtype=np.int16).reshape(256, 3)
+    paletted: list[Image.Image] = []
+    shown: np.ndarray | None = None  # lo que se ve ahora mismo en pantalla (índices de la paleta)
+    for frame in frames:
+        index = np.asarray(frame.quantize(palette=palette, dither=Image.Dither.NONE))
+        if shown is None:
+            shown, out = index.copy(), index
+        else:
+            # Se compara con lo que se ve (no con el fotograma anterior): los cambios pequeños
+            # no se van acumulando hasta verse.
+            same = np.abs(lut[index] - lut[shown]).max(axis=2) <= GIF_FUZZ
+            out = np.where(same, GIF_TRANSPARENT, index)
+            shown = np.where(same, shown, index)
+        image = Image.fromarray(out.astype(np.uint8), "P")
+        image.putpalette(rgb)
+        paletted.append(image)
     buffer = io.BytesIO()
     # Sin `loop`: el GIF se reproduce una vez y se queda en el último fotograma.
-    paletted[0].save(buffer, format="GIF", save_all=True, append_images=paletted[1:], duration=durations, disposal=1)
+    paletted[0].save(buffer, format="GIF", save_all=True, append_images=paletted[1:], duration=durations,
+                     disposal=1, transparency=GIF_TRANSPARENT, optimize=False)
     return buffer.getvalue()
 
 

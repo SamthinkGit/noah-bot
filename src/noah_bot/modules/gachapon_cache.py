@@ -26,7 +26,7 @@ from noah_bot.modules import gachapon_anim as anim
 from noah_bot.modules import gachapon_objects as gobj
 
 log = logging.getLogger(__name__)
-ART_VERSION = "6"  # súbelo si cambia el dibujo, para no reutilizar GIF viejos
+ART_VERSION = "7"  # súbelo si cambia el dibujo, para no reutilizar GIF viejos
 SHARED = "comun"  # la ruleta de casino no depende del servidor
 REEL_VARIANTS = 3
 STAR_VARIANTS = 1
