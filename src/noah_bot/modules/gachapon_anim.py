@@ -1654,6 +1654,11 @@ def render_super_gacha(cfg: dict[str, Any], pulls: list[dict[str, Any]], seed: i
 REEL5_PITCH = 92  # entre rodillos
 REEL5_STEP = 112  # entre casillas de un rodillo
 REEL5_SPEED = 15.0  # casillas por segundo a toda velocidad
+REEL5_FULL_MS = 1800  # todos a toda velocidad antes de empezar a frenar
+REEL5_DECEL_MS = 1900  # lo que tarda en frenar cada rodillo
+REEL5_GAP_MS = 950  # entre que empieza a frenar un rodillo y el siguiente
+REEL5_BEST_DECEL_MS = 3800  # el mejor, el último, frena muy poco a poco
+REEL5_EASE = 3.0  # cuanto más alto, más rato se arrastra al final
 
 
 def render_super_reel(cfg: dict[str, Any], rolls: list[dict[str, Any]], big: str, small: str, seed: int | None = None) -> Animation:
@@ -1667,20 +1672,20 @@ def render_super_reel(cfg: dict[str, Any], rolls: list[dict[str, Any]], big: str
     order = sorted(range(n), key=lambda i: (targets[i], i))
     order.remove(best)
     order.append(best)
+    # Todos giran a tope y van frenando uno detrás de otro (se solapan); el mejor, el último,
+    # empieza a frenar poco después del penúltimo pero se arrastra mucho más.
     stop: dict[int, int] = {}
     decel: dict[int, int] = {}
-    t = 1500
     for k, i in enumerate(order):
         last = k == n - 1 and n > 1
-        decel[i] = 1500 if last else 650
-        if last:
-            t += 500
-        stop[i] = t
-        t += 420
+        begin = REEL5_FULL_MS + k * REEL5_GAP_MS - (REEL5_GAP_MS - 600 if last else 0)
+        decel[i] = REEL5_BEST_DECEL_MS if last else REEL5_DECEL_MS
+        stop[i] = begin + decel[i]
+    others_done = max((stop[i] for i in range(n) if i != best), default=0)
     columns = []
     for i, roll in enumerate(rolls):
         p_start = REEL5_SPEED * (stop[i] - decel[i]) / 1000
-        land = int(round(p_start + REEL5_SPEED * decel[i] / 1000 / 2.5)) + 1
+        land = int(round(p_start + REEL5_SPEED * decel[i] / 1000 / REEL5_EASE)) + 1
         keys = [art._visual_pick(cfg, rng) for _ in range(land + 6)]
         for j, key in enumerate(keys):
             while key["kind"] == "boost" and any(r["kind"] != "boost" for r in cfg["roulette"]):
@@ -1702,7 +1707,7 @@ def render_super_reel(cfg: dict[str, Any], rolls: list[dict[str, Any]], big: str
             return REEL5_SPEED * now / 1000
         if now < stop[i]:
             u = (now - start) / decel[i]
-            return col["p_start"] + (col["land"] - col["p_start"]) * ease_out(u, 2.5)
+            return col["p_start"] + (col["land"] - col["p_start"]) * ease_out(u, REEL5_EASE)
         if col["shift"] and now >= stop[i] + boost_ms:
             u = (now - stop[i] - boost_ms) / push_ms
             return col["land"] + col["shift"] * back(u)
@@ -1717,11 +1722,13 @@ def render_super_reel(cfg: dict[str, Any], rolls: list[dict[str, Any]], big: str
     flash, flash_rgb = 0.0, MOON
     dt = FRAME_MS / 1000
     last_p = [0.0] * n
+    ticks = [0] * n  # casilla que pasó por la línea en el fotograma anterior
     for now in range(0, t_end + 1, FRAME_MS):
         light = Light()
         drift(ambient, light, dt, 0.45)
-        waiting_best = n > 1 and stop[best] - decel[best] <= now < stop[best]
-        tension = (now - (stop[best] - decel[best])) / decel[best] if waiting_best else 0.0
+        # Solo queda el mejor girando: lo demás se apaga y sube la tensión.
+        waiting_best = n > 1 and others_done <= now < stop[best]
+        tension = (now - others_done) / max(1, stop[best] - others_done) if waiting_best else 0.0
         bg = background(now, halo=(W / 2, pay_y, 220, 0.14 + 0.25 * tension))
         layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
         shake = 0.0
@@ -1732,6 +1739,13 @@ def render_super_reel(cfg: dict[str, Any], rolls: list[dict[str, Any]], big: str
             last_p[i] = p
             stopped = now >= stop[i]
             final = now >= done_at[i]
+            # Al ir despacio, cada casilla que pasa por la línea da un «clac» de luz.
+            passing = int(math.floor(p + 0.5))
+            if passing != ticks[i] and not stopped and speed < 9:
+                add_glow(bg, xs[i], pay_y, 46, MOON if i != best else RIBBON, 0.10 + (0.12 if i == best and waiting_best else 0.0))
+                if i == best and waiting_best:
+                    shake = max(shake, 1.5 + 2.5 * tension)
+            ticks[i] = passing
             win = col["land"] + col["shift"]
             dim_col = 0.45 if waiting_best and i != best else 1.0
             base = int(math.floor(p))
