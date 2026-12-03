@@ -451,8 +451,32 @@ def _active_panel(guild_id: int, user_id: int, exclude: int | None = None) -> tu
     return None
 
 
-def _panel_link(guild_id: int, message_id: int, session: Session) -> str:
-    return f"https://discord.com/channels/{guild_id}/{session.channel_id}/{message_id}"
+async def _release_elsewhere(bot: discord.Client, guild: discord.Guild, user_id: int, exclude: int | None = None) -> str | None:
+    """Abrir una partida nueva cierra la que tuviera abierta en otro sitio (una por persona):
+    su mesa se borra o el banner queda libre. Un «10 o nada» pendiente se cobra solo.
+    Devuelve un aviso si no se puede ahora (está en mitad de una tirada)."""
+    found = _active_panel(guild.id, user_id, exclude=exclude)
+    if found is None:
+        return None
+    message_id, old = found
+    if old.busy:
+        return "Espera a que termine tu tirada en la otra partida."
+    store = _store(bot)
+    while old.double:
+        old.double -= 1
+        _, amount = store.settle_double(guild.id, user_id, flip=False)
+        store.add_history(guild.id, user_id, "reel", f"{gp.TICKET_MULT} o nada · cobra {amount} ec")
+    if old.table:
+        await _close_table(bot, guild, message_id, old)
+        return None
+    if old.mode == "bj" and old.player_id:
+        _abandon_bj(store, guild.id, old.player_id)
+    _to_idle(old)
+    channel = guild.get_channel(old.channel_id)
+    if channel is not None and hasattr(channel, "get_partial_message"):
+        with suppress(discord.HTTPException):
+            await _show(bot, guild, channel.get_partial_message(message_id), old)  # type: ignore[attr-defined]
+    return None
 
 
 async def _close_table(bot: discord.Client, guild: discord.Guild, message_id: int, session: Session,
@@ -681,10 +705,10 @@ async def on_banner_button(interaction: discord.Interaction, action: str, arg: s
 async def _enter(interaction: discord.Interaction, session: Session, mode: str) -> None:
     guild, message, user = interaction.guild, interaction.message, interaction.user
     assert guild is not None and message is not None
-    elsewhere = _active_panel(guild.id, user.id, exclude=message.id)
-    if elsewhere is not None:
-        # Una partida por persona: si ya juega en otra mesa, que siga ahí.
-        await _ephemeral(interaction, f"Ya estás jugando aquí: {_panel_link(guild.id, *elsewhere)}\n-# Pulsa **Salir** allí para cerrarla.")
+    # Una partida por persona: la nueva cierra la que tuviera abierta en otro sitio.
+    notice = await _release_elsewhere(interaction.client, guild, user.id, exclude=message.id)
+    if notice:
+        await _ephemeral(interaction, notice)
         return
     if session.mode != "idle" and session.player_id != user.id and (session.table or session.busy or _turn_left(session) > 0):
         # Ocupado por otra persona (o es la mesa de otro): se juega a la vez, cada uno en su mesa.
@@ -1478,15 +1502,15 @@ async def _take_turn(interaction: discord.Interaction, banner: discord.Message |
     guild, bot = interaction.guild, interaction.client
     if guild is None:
         return
+    notice = await _release_elsewhere(bot, guild, interaction.user.id, exclude=banner.id if banner else None)
+    if notice:
+        await interaction.response.edit_message(view=ConfirmView.result(notice, GREY))
+        return
     if banner is None:
         await interaction.response.edit_message(view=ConfirmView.result("🎮 Ahí va el banner con tu turno.", GREEN))
         await post_banner(bot, interaction.channel, guild, interaction.user, mode)  # type: ignore[arg-type]
         return
     session = _session(banner)
-    elsewhere = _active_panel(guild.id, interaction.user.id, exclude=banner.id)
-    if elsewhere is not None:
-        await interaction.response.edit_message(view=ConfirmView.result(f"Ya estás jugando aquí: {_panel_link(guild.id, *elsewhere)}", GREY))
-        return
     if session.mode != "idle" and session.player_id != interaction.user.id and (session.busy or _turn_left(session) > 0):
         await interaction.response.edit_message(view=ConfirmView.result("🎲 El banner está ocupado: te abro una mesa propia abajo.", GREEN))
         await _open_table(interaction, mode)
@@ -3828,6 +3852,11 @@ def register_gachapon_commands(bot: commands.Bot, noah_group: commands.Group) ->
     async def _send_banner(ctx: commands.Context, mode: str = "idle") -> None:
         if ctx.guild is None or not isinstance(ctx.author, discord.Member):
             return
+        if mode != "idle":
+            notice = await _release_elsewhere(bot, ctx.guild, ctx.author.id)
+            if notice:
+                await ctx.reply(notice, mention_author=False)
+                return
         async with ctx.typing():
             await post_banner(bot, ctx.channel, ctx.guild, ctx.author if mode != "idle" else None, mode)
 
