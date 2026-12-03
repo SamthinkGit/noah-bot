@@ -108,8 +108,13 @@ HELP = register_help(
                         staff=True,
                     ),
                     HelpEntry(
+                        ".noah gachapon cosmetic [búsqueda]",
+                        "Menú con buscador: elige un cosmético, etiqueta u objeto y dáselo o quítaselo a una persona, a varias o a todos.",
+                        staff=True,
+                    ),
+                    HelpEntry(
                         ".noah gachapon cosmetic @usuario give|take <nombre>",
-                        "Da o quita un cosmético, una etiqueta o un objeto, p. ej. `give Marco Laurel` (sin acción, lista los suyos).",
+                        "Lo mismo a mano, p. ej. `give Marco Laurel` (sin acción, lista lo que tiene).",
                         staff=True,
                     ),
                     HelpEntry(
@@ -3252,6 +3257,236 @@ class AdminOpenView(discord.ui.LayoutView):
         self.add_item(box)
 
 
+class ThingSearchModal(discord.ui.Modal, title="Buscar cosmético u objeto"):
+    def __init__(self, view: "ThingsView") -> None:
+        super().__init__(timeout=300)
+        self.view = view
+        self.query_input = discord.ui.TextInput(max_length=60, default=view.query or None, placeholder="Pikachu, Marco Laurel, Valorant…")
+        self.add_item(discord.ui.Label(
+            text="¿Qué buscas?",
+            description="Vale una parte del nombre o la saga, sin tildes ni mayúsculas.",
+            component=self.query_input,
+        ))
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        self.view.search(self.query_input.value)
+        await interaction.response.edit_message(view=self.view)
+
+
+class ThingsView(discord.ui.LayoutView):
+    """Menú de admin de `.nachapon cosmetic`: busca un cosmético, etiqueta u objeto y
+    dáselo o quítaselo a una persona, a varias o a todo el mundo."""
+
+    RESULTS = 25
+
+    def __init__(self, bot: discord.Client, guild: discord.Guild, owner_id: int, query: str = "") -> None:
+        super().__init__(timeout=900)
+        self.bot, self.guild, self.owner_id = bot, guild, owner_id
+        self.query = ""
+        self.results: list[dict[str, Any]] = []
+        self.selected: str | None = None
+        self.mode: str | None = None  # «give», «take» o «all» (confirmar quitar a todos)
+        self.notice = ""
+        if query.strip():
+            self.search(query, build=False)
+        self._build()
+
+    @property
+    def store(self) -> gp.GachaponStore:
+        return _store(self.bot)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.owner_id or not _is_admin(interaction.user):
+            await _ephemeral(interaction, "Este menú es de quien lo abrió (y solo para admins).")
+            return False
+        return True
+
+    # datos ------------------------------------------------------------------
+
+    def _popular(self) -> list[dict[str, Any]]:
+        """Sin búsqueda: lo que más gente tiene ahora mismo."""
+        cfg = self.store.config(self.guild.id)
+        things = [{"thing": "cosmetic", **c} for c in cfg.get("cosmetics", []) if not c.get("default")]
+        things += [{"thing": "object", **o} for o in cfg.get("objects", [])]
+        counts = {t["id"]: len(self.store.owners(self.guild.id, t["id"])) for t in things}
+        things = [t for t in things if counts[t["id"]]]
+        things.sort(key=lambda t: (-counts[t["id"]], -gp.rarity_level(cfg, t["rarity"]), gp.thing_title(t).lower()))
+        return things[: self.RESULTS]
+
+    def search(self, query: str, build: bool = True) -> None:
+        self.query = query.strip()
+        cfg = self.store.config(self.guild.id)
+        found = gp.find_things(cfg, self.query) if self.query else []
+        if self.query:
+            # También por saga («valorant», «pokémon»…).
+            wanted = gp._plain(self.query)
+            seen = {f["id"] for f in found}
+            found += [{"thing": "object", **o} for o in cfg.get("objects", []) if o["id"] not in seen and wanted in gp._plain(o["set"])]
+        self.results = found[: self.RESULTS]
+        self.selected = self.results[0]["id"] if len(self.results) == 1 else None
+        self.mode = None
+        self.notice = "" if self.results or not self.query else f"No hay nada que se llame «{_clip(self.query, 40)}»."
+        if build:
+            self._build()
+
+    def _item(self) -> dict[str, Any] | None:
+        if self.selected is None:
+            return None
+        cfg = self.store.config(self.guild.id)
+        found = gp.game_object(cfg, self.selected)
+        if found is not None:
+            return {"thing": "object", **found}
+        found = gp.cosmetic(cfg, self.selected)
+        return {"thing": "cosmetic", **found} if found is not None else None
+
+    @staticmethod
+    def _kind(item: dict[str, Any]) -> str:
+        if item["thing"] == "object":
+            return f"Objeto · {item['set']}"
+        return gp.SLOT_NAMES.get(item["slot"], "Cosmético")
+
+    # vista ------------------------------------------------------------------
+
+    def _build(self) -> None:
+        self.clear_items()
+        cfg = self.store.config(self.guild.id)
+        box = discord.ui.Container(accent_color=RED)
+        box.add_item(discord.ui.TextDisplay(
+            "## 🛠️ Cosméticos y objetos\n-# Busca algo y dáselo o quítaselo a una persona, a varias o a todo el mundo. Solo lo ves tú."
+        ))
+        row = discord.ui.ActionRow()
+        row.add_item(_action("🔎 Buscar", self._open_search, discord.ButtonStyle.primary))
+        if self.query:
+            row.add_item(_action("Limpiar búsqueda", self._clear))
+        box.add_item(row)
+        if self.notice:
+            box.add_item(discord.ui.TextDisplay(self.notice))
+        _gap(box, line=True, large=True)
+
+        results = self.results if self.query else self._popular()
+        if results:
+            head = f"**{len(results)} resultados** para «{_clip(self.query, 40)}»" if self.query else "**Lo que más gente tiene**"
+            if self.query and len(results) == self.RESULTS:
+                head += " · afina la búsqueda para ver más"
+            box.add_item(discord.ui.TextDisplay(head))
+            select: discord.ui.Select[Any] = discord.ui.Select(
+                placeholder="Elige uno",
+                options=[
+                    discord.SelectOption(
+                        label=_clip(gp.thing_title(t), 95), value=t["id"], default=t["id"] == self.selected,
+                        description=_clip(f"{self._kind(t)} · {gp.rarity(cfg, t['rarity'])['name']} · "
+                                          f"{_plural(len(self.store.owners(self.guild.id, t['id'])), 'persona', 'personas')}", 95),
+                    )
+                    for t in results
+                ],
+                min_values=1, max_values=1,
+            )
+
+            async def _pick(interaction: discord.Interaction) -> None:
+                self.selected, self.mode, self.notice = select.values[0], None, ""
+                self._build()
+                await interaction.response.edit_message(view=self)
+
+            select.callback = _pick
+            pick_row = discord.ui.ActionRow()
+            pick_row.add_item(select)
+            box.add_item(pick_row)
+        elif not self.query:
+            box.add_item(discord.ui.TextDisplay("-# Nadie tiene nada todavía. Pulsa **Buscar** para encontrar lo que quieras dar."))
+
+        item = self._item()
+        if item is not None:
+            _gap(box, line=True, large=True)
+            owners = self.store.owners(self.guild.id, item["id"])
+            who = ", ".join(f"<@{u}>" for u in owners[:15]) + (f" y {len(owners) - 15} más" if len(owners) > 15 else "")
+            box.add_item(discord.ui.TextDisplay(
+                f"### {_clip(gp.thing_title(item), 80)}\n"
+                f"{self._kind(item)} · {_rarity_dot(cfg, item['rarity'])} {gp.rarity(cfg, item['rarity'])['name']}\n"
+                f"Lo tienen · **{_plural(len(owners), 'persona', 'personas')}**" + (f"\n-# {who}" if owners else "")
+            ))
+            if self.mode in ("give", "take"):
+                users: discord.ui.UserSelect[Any] = discord.ui.UserSelect(
+                    placeholder="¿A quién se lo das?" if self.mode == "give" else "¿A quién se lo quitas?", min_values=1, max_values=10,
+                )
+                users.callback = self._apply(users)
+                user_row = discord.ui.ActionRow()
+                user_row.add_item(users)
+                box.add_item(user_row)
+                cancel = discord.ui.ActionRow()
+                cancel.add_item(_action("Cancelar", self._cancel))
+                box.add_item(cancel)
+            elif self.mode == "all":
+                box.add_item(discord.ui.TextDisplay(f"⚠️ ¿Quitárselo a las **{len(owners)}** personas que lo tienen? No se devuelve nada."))
+                confirm = discord.ui.ActionRow()
+                confirm.add_item(_action("Sí, quitar a todos", self._remove_all, discord.ButtonStyle.danger))
+                confirm.add_item(_action("Cancelar", self._cancel))
+                box.add_item(confirm)
+            else:
+                actions = discord.ui.ActionRow()
+                actions.add_item(_action("Dar a…", self._set_mode("give"), discord.ButtonStyle.success))
+                actions.add_item(_action("Quitar a…", self._set_mode("take"), disabled=not owners))
+                actions.add_item(_action("Quitar a todos", self._set_mode("all"), discord.ButtonStyle.danger, disabled=not owners))
+                box.add_item(actions)
+        self.add_item(box)
+
+    # acciones ----------------------------------------------------------------
+
+    async def _open_search(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_modal(ThingSearchModal(self))
+
+    async def _clear(self, interaction: discord.Interaction) -> None:
+        self.query, self.results, self.selected, self.mode, self.notice = "", [], None, None, ""
+        self._build()
+        await interaction.response.edit_message(view=self)
+
+    def _set_mode(self, mode: str) -> Any:
+        async def _cb(interaction: discord.Interaction) -> None:
+            self.mode, self.notice = mode, ""
+            self._build()
+            await interaction.response.edit_message(view=self)
+
+        return _cb
+
+    async def _cancel(self, interaction: discord.Interaction) -> None:
+        self.mode = None
+        self._build()
+        await interaction.response.edit_message(view=self)
+
+    def _apply(self, users: "discord.ui.UserSelect[Any]") -> Any:
+        async def _cb(interaction: discord.Interaction) -> None:
+            item = self._item()
+            if item is None or self.mode not in ("give", "take"):
+                await interaction.response.defer()
+                return
+            give = self.mode == "give"
+            lines = []
+            for member in users.values:
+                if member.bot:
+                    lines.append(f"{member.mention}: ❌ es un bot")
+                    continue
+                error = self.store.grant_thing(self.guild.id, member.id, item["id"], give=give)
+                lines.append(f"{member.mention}: {'❌ ' + error if error else '✅ dado' if give else '✅ quitado'}")
+            log.info("Gachapon en %s: %s %s %s a %s", self.guild.id, interaction.user.id, "da" if give else "quita",
+                     item["id"], [m.id for m in users.values])
+            self.mode = None
+            self.notice = f"**{_clip(gp.thing_title(item), 60)}**\n" + "\n".join(lines)
+            self._build()
+            await interaction.response.edit_message(view=self, allowed_mentions=NO_MENTIONS)
+
+        return _cb
+
+    async def _remove_all(self, interaction: discord.Interaction) -> None:
+        item = self._item()
+        if item is None:
+            return
+        removed = self.store.remove_from_all(self.guild.id, item["id"])
+        log.info("Gachapon en %s: %s quita %s a %s personas", self.guild.id, interaction.user.id, item["id"], removed)
+        self.mode = None
+        self.notice = f"🗑️ Quitado **{_clip(gp.thing_title(item), 60)}** a {_plural(removed, 'persona', 'personas')}."
+        self._build()
+        await interaction.response.edit_message(view=self, allowed_mentions=NO_MENTIONS)
+
+
 # ---------------------------------------------------------------------------
 # Registro
 
@@ -3538,9 +3773,11 @@ def register_gachapon_commands(bot: commands.Bot, noah_group: commands.Group) ->
         if not _is_admin(ctx.author):
             await ctx.send("❌ Solo los admins pueden dar o quitar cosméticos y objetos.")
             return
-        usage = "Usa `.nachapon cosmetic @persona give Marco Laurel` o `take Marco Laurel`. Sin más, te digo lo que tiene."
+        usage = "Usa `.nachapon cosmetic` para el menú, o `.nachapon cosmetic @persona give Marco Laurel` / `take Marco Laurel`."
         if member is None:
-            await ctx.send(usage)
+            # Sin persona: el menú con buscador (lo que se escriba detrás es la búsqueda).
+            search = " ".join(part for part in (action or "", query) if part)
+            await ctx.send(view=ThingsView(bot, ctx.guild, ctx.author.id, search), allowed_mentions=NO_MENTIONS)
             return
         store = _store(bot)
         cfg = store.config(ctx.guild.id)
