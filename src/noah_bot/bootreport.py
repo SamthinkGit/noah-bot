@@ -1,0 +1,239 @@
+"""Informe de arranque y de errores por mensaje privado de Discord.
+
+Para cuando no hay acceso a la consola del servidor donde corre el bot. Solo usa la
+biblioteca estándar y la API REST de Discord con el token del bot, así que funciona
+aunque el bot no llegue a conectarse (o ni siquiera a importar sus comandos).
+
+Manda un privado a quien es dueño de la aplicación del bot (o al canal de
+NOAH_REPORT_CHANNEL_ID, si está en el .env):
+
+- Al arrancar bien: versión (commit), Python y lo que ha tardado.
+- Si el arranque falla: la traza completa del error, en un .txt adjunto.
+- Si en 3 minutos no ha llegado a conectarse: qué está haciendo cada hilo en ese momento.
+- Si después se queda colgado (el bucle del bot sin responder 60 s): lo mismo.
+- Errores que se registren mientras funciona (agrupados, como mucho uno cada minuto).
+
+NOAH_BOOT_REPORT=0 en el .env lo apaga.
+"""
+
+from __future__ import annotations
+
+import collections
+import json
+import logging
+import os
+import platform
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import urllib.error
+import urllib.request
+import uuid
+from pathlib import Path
+from typing import Any
+
+API = "https://discord.com/api/v10"
+READY_TIMEOUT = 180  # s sin conectarse -> informe de cuelgue
+LOOP_STALL = 60  # s con el bucle del bot sin responder -> informe de cuelgue
+ERROR_EVERY = 60  # s entre informes de errores en marcha
+STATE_FILE = Path(".noah_boot_report")  # para no repetir la misma traza en bucle
+
+log = logging.getLogger(__name__)
+
+
+def _git_version() -> str:
+    try:
+        out = subprocess.run(["git", "log", "-1", "--format=%h %s"], capture_output=True, text=True, timeout=5,
+                             cwd=Path(__file__).resolve().parents[2])
+        return out.stdout.strip() or "desconocida"
+    except Exception:
+        return "desconocida"
+
+
+def _all_stacks() -> str:
+    names = {t.ident: t.name for t in threading.enumerate()}
+    parts = []
+    for ident, frame in sys._current_frames().items():
+        parts.append(f"--- Hilo {names.get(ident, ident)} ---\n" + "".join(traceback.format_stack(frame)))
+    return "\n".join(parts)
+
+
+class _Ring(logging.Handler):
+    """Guarda las últimas líneas del registro y avisa de los errores."""
+
+    def __init__(self, reporter: "BootReporter") -> None:
+        super().__init__(logging.INFO)
+        self.reporter = reporter
+        self.lines: collections.deque[str] = collections.deque(maxlen=120)
+        self.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s", "%H:%M:%S"))
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            line = self.format(record)
+        except Exception:
+            return
+        self.lines.append(line)
+        if record.levelno >= logging.ERROR and not record.name.startswith(__name__):
+            self.reporter.queue_error(line)
+
+
+class BootReporter:
+    def __init__(self, token: str) -> None:
+        self.token = token
+        self.enabled = os.getenv("NOAH_BOOT_REPORT", "1") != "0"
+        self.started = time.monotonic()
+        self.ready = threading.Event()
+        self.version = _git_version()
+        self.ring = _Ring(self)
+        self.loop_beat = time.monotonic()
+        self.loop_alive = False
+        self._channel: str | None = os.getenv("NOAH_REPORT_CHANNEL_ID") or None
+        self._errors: list[str] = []
+        self._errors_lock = threading.Lock()
+        self._last_error_sent = 0.0
+        self._stall_reported = False
+
+    # -- envío ------------------------------------------------------------------
+
+    def _request(self, method: str, path: str, body: bytes | None = None, content_type: str = "application/json") -> Any:
+        req = urllib.request.Request(API + path, data=body, method=method, headers={
+            "Authorization": f"Bot {self.token}",
+            "User-Agent": "DiscordBot (noah-bot, 1.0)",
+            "Content-Type": content_type,
+        })
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = resp.read()
+        return json.loads(data) if data else None
+
+    def _target(self) -> str | None:
+        if self._channel:
+            return self._channel
+        app = self._request("GET", "/oauth2/applications/@me")
+        owner = (app.get("team") or {}).get("owner_user_id") or (app.get("owner") or {}).get("id")
+        if not owner:
+            return None
+        dm = self._request("POST", "/users/@me/channels", json.dumps({"recipient_id": str(owner)}).encode())
+        self._channel = dm["id"]
+        return self._channel
+
+    def send(self, text: str, attachment: str | None = None, name: str = "noah-traza.txt") -> None:
+        """Manda un mensaje (y un .txt con todo, si hay). No lanza nunca."""
+        if not self.enabled:
+            return
+        try:
+            channel = self._target()
+            if channel is None:
+                return
+            payload = {"content": text[:1900], "allowed_mentions": {"parse": []}}
+            if attachment is None:
+                self._request("POST", f"/channels/{channel}/messages", json.dumps(payload).encode())
+                return
+            boundary = uuid.uuid4().hex
+            body = (
+                f"--{boundary}\r\nContent-Disposition: form-data; name=\"payload_json\"\r\n"
+                f"Content-Type: application/json\r\n\r\n{json.dumps(payload)}\r\n"
+                f"--{boundary}\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=\"{name}\"\r\n"
+                f"Content-Type: text/plain; charset=utf-8\r\n\r\n"
+            ).encode() + attachment.encode("utf-8", "replace") + f"\r\n--{boundary}--\r\n".encode()
+            self._request("POST", f"/channels/{channel}/messages", body, f"multipart/form-data; boundary={boundary}")
+        except Exception as exc:  # sin red, token malo…: que no tumbe nada
+            print(f"[bootreport] no se pudo mandar el informe: {exc!r}", file=sys.stderr)
+
+    def _header(self) -> str:
+        return (f"Versión: {self.version}\nPython {platform.python_version()} · {platform.system()} {platform.release()}"
+                f" · {os.cpu_count()} núcleos · PID {os.getpid()}\n"
+                f"Lleva {time.monotonic() - self.started:.0f} s en marcha")
+
+    def _context(self) -> str:
+        return self._header() + "\n\n=== Últimas líneas del registro ===\n" + "\n".join(self.ring.lines)
+
+    def _seen_recently(self, key: str) -> bool:
+        """La misma traza ya se mandó hace menos de 15 min (el servidor reinicia en bucle)."""
+        try:
+            state = json.loads(STATE_FILE.read_text("utf-8")) if STATE_FILE.exists() else {}
+        except Exception:
+            state = {}
+        now = time.time()
+        if now - state.get(key, 0) < 900:
+            return True
+        state = {k: v for k, v in state.items() if now - v < 3600}
+        state[key] = now
+        try:
+            STATE_FILE.write_text(json.dumps(state), "utf-8")
+        except Exception:
+            pass
+        return False
+
+    # -- enganches ----------------------------------------------------------------
+
+    def install(self) -> None:
+        root = logging.getLogger()
+        if root.level == logging.NOTSET or root.level > logging.INFO:
+            root.setLevel(logging.INFO)
+        root.addHandler(self.ring)
+        previous = sys.excepthook
+
+        def _hook(kind, value, tb) -> None:
+            self.crash("Error sin capturar", "".join(traceback.format_exception(kind, value, tb)))
+            previous(kind, value, tb)
+
+        sys.excepthook = _hook
+        threading.excepthook = lambda args: self.queue_error(
+            f"Error en el hilo {args.thread.name if args.thread else '?'}:\n"
+            + "".join(traceback.format_exception(args.exc_type, args.exc_value, args.exc_traceback)))
+        threading.Thread(target=self._watchdog, name="bootreport", daemon=True).start()
+
+    def crash(self, title: str, trace: str) -> None:
+        if self._seen_recently("crash:" + trace[-400:]):
+            return
+        last = trace.strip().splitlines()[-1] if trace.strip() else "?"
+        self.send(f"❌ **Noah no ha podido arrancar** · {title}\n```\n{last[:600]}\n```\n-# Traza completa en el adjunto.",
+                  trace + "\n\n" + self._context())
+
+    def mark_ready(self) -> None:
+        if self.ready.is_set():
+            return
+        self.ready.set()
+        took = time.monotonic() - self.started
+        self.send(f"✅ **Noah arrancado** en {took:.0f} s\n-# {self.version} · Python {platform.python_version()}")
+
+    def queue_error(self, text: str) -> None:
+        with self._errors_lock:
+            if len(self._errors) < 20:
+                self._errors.append(text)
+
+    async def heartbeat(self) -> None:
+        """Corre dentro del bucle del bot: si deja de latir, el bucle está bloqueado."""
+        import asyncio
+
+        self.loop_alive = True
+        while True:
+            self.loop_beat = time.monotonic()
+            await asyncio.sleep(5)
+
+    def _watchdog(self) -> None:
+        if not self.ready.wait(READY_TIMEOUT):
+            if not self._seen_recently("noready"):
+                self.send(f"⏳ **Noah lleva {READY_TIMEOUT // 60} min sin conectarse a Discord.**\n-# Lo que hace cada hilo, en el adjunto.",
+                          self._context() + "\n\n=== Hilos ===\n" + _all_stacks(), "noah-cuelgue.txt")
+            self.ready.wait()
+        while True:
+            time.sleep(10)
+            if self.loop_alive and time.monotonic() - self.loop_beat > LOOP_STALL:
+                if not self._stall_reported:
+                    self._stall_reported = True
+                    self.send(f"🧊 **Noah se ha quedado colgado** (el bot lleva más de {LOOP_STALL} s sin responder).\n-# Lo que hace cada hilo, en el adjunto.",
+                              self._context() + "\n\n=== Hilos ===\n" + _all_stacks(), "noah-cuelgue.txt")
+            else:
+                self._stall_reported = False
+            with self._errors_lock:
+                errors, due = self._errors, time.monotonic() - self._last_error_sent >= ERROR_EVERY
+                if errors and due:
+                    self._errors = []
+            if errors and due:
+                self._last_error_sent = time.monotonic()
+                first = errors[0].strip().splitlines()[-1][:300]
+                self.send(f"⚠️ **{len(errors)} error(es) en Noah**\n```\n{first}\n```\n-# Detalle en el adjunto.",
+                          "\n\n".join(errors) + "\n\n" + self._context(), "noah-errores.txt")
