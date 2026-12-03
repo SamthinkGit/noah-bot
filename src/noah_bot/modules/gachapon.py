@@ -1569,6 +1569,59 @@ class GachaponStore:
         with self._lock:
             return copy.deepcopy(self._guild(guild_id)["winners"])
 
+    def _unrecord(self, guild: dict[str, Any], key: str, user_id: int, count: int) -> None:
+        row = guild.get("obtained", {}).get(key)
+        if row is None:
+            return
+        had = int(row["users"].get(str(user_id), 0))
+        taken = min(had, count)
+        row["count"] = max(0, row["count"] - taken)
+        if had - taken > 0:
+            row["users"][str(user_id)] = had - taken
+        else:
+            row["users"].pop(str(user_id), None)
+        if row["count"] <= 0 or not row["users"]:
+            del guild["obtained"][key]
+
+    def grant_banner(self, guild_id: int, user_id: int, give: bool) -> tuple[str | None, int]:
+        """Un admin da o quita una vez el premio destacado. Devuelve (error, veces que le quedan)."""
+        with self._lock:
+            guild = self._guild(guild_id)
+            cfg = guild["config"]
+            user = self._user(guild_id, user_id)
+            key = f"dest:{cfg['banner_name']}"
+            if give:
+                user["won_banner"] = int(user["won_banner"]) + 1
+                guild["winners"].insert(0, {"user_id": user_id, "at": int(time.time()), "prize": cfg["banner_name"]})
+                del guild["winners"][MAX_WINNERS:]
+                self._record(guild, key, "dest", cfg["banner_name"], DEST_ID, user_id)
+            else:
+                if int(user["won_banner"]) <= 0:
+                    return "No lo tiene.", 0
+                user["won_banner"] = int(user["won_banner"]) - 1
+                index = next((i for i, w in enumerate(guild["winners"]) if w["user_id"] == user_id), None)
+                if index is not None:  # su victoria más reciente deja de salir en el banner
+                    del guild["winners"][index]
+                self._unrecord(guild, key, user_id, 1)
+            self._save()
+            return None, int(user["won_banner"])
+
+    def remove_banner_from_all(self, guild_id: int) -> list[int]:
+        """Quita el destacado a todo el mundo. Devuelve a quién se lo quitó."""
+        with self._lock:
+            guild = self._guild(guild_id)
+            cfg = guild["config"]
+            removed = []
+            for uid, user in guild["users"].items():
+                if int(user.get("won_banner", 0)) > 0:
+                    user["won_banner"] = 0
+                    removed.append(int(uid))
+            guild["winners"] = [w for w in guild["winners"] if w.get("prize") != cfg["banner_name"]]
+            guild.get("obtained", {}).pop(f"dest:{cfg['banner_name']}", None)
+            if removed:
+                self._save()
+            return removed
+
     # -- cosméticos ----------------------------------------------------------
 
     def equip(self, guild_id: int, user_id: int, slot: str, cosmetic_id: str) -> str | None:

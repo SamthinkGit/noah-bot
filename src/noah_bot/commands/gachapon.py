@@ -109,7 +109,7 @@ HELP = register_help(
                     ),
                     HelpEntry(
                         ".noah gachapon cosmetic [búsqueda]",
-                        "Menú con buscador: elige un cosmético, etiqueta u objeto y dáselo o quítaselo a una persona, a varias o a todos.",
+                        "Menú con buscador y botón del destacado: dáselo o quítaselo (o un cosmético, etiqueta u objeto) a una persona, a varias o a todos.",
                         staff=True,
                     ),
                     HelpEntry(
@@ -3257,6 +3257,9 @@ class AdminOpenView(discord.ui.LayoutView):
         self.add_item(box)
 
 
+DEST_KEY = "__dest__"  # el premio destacado en el menú de `.nachapon cosmetic`
+
+
 class ThingSearchModal(discord.ui.Modal, title="Buscar cosmético u objeto"):
     def __init__(self, view: "ThingsView") -> None:
         super().__init__(timeout=300)
@@ -3303,15 +3306,28 @@ class ThingsView(discord.ui.LayoutView):
 
     # datos ------------------------------------------------------------------
 
+    def _dest(self) -> dict[str, Any]:
+        cfg = self.store.config(self.guild.id)
+        return {"thing": "dest", "id": DEST_KEY, "name": cfg["banner_name"], "rarity": gp.DEST_ID}
+
+    def _owners(self, thing_id: str) -> list[int]:
+        if thing_id == DEST_KEY:
+            return [uid for uid, _ in self.store.banner_winners(self.guild.id)]
+        return self.store.owners(self.guild.id, thing_id)
+
+    @staticmethod
+    def _title(item: dict[str, Any]) -> str:
+        return f"✦ {item['name']}" if item.get("thing") == "dest" else gp.thing_title(item)
+
     def _popular(self) -> list[dict[str, Any]]:
         """Sin búsqueda: lo que más gente tiene ahora mismo."""
         cfg = self.store.config(self.guild.id)
         things = [{"thing": "cosmetic", **c} for c in cfg.get("cosmetics", []) if not c.get("default")]
         things += [{"thing": "object", **o} for o in cfg.get("objects", [])]
-        counts = {t["id"]: len(self.store.owners(self.guild.id, t["id"])) for t in things}
+        counts = {t["id"]: len(self._owners(t["id"])) for t in things}
         things = [t for t in things if counts[t["id"]]]
-        things.sort(key=lambda t: (-counts[t["id"]], -gp.rarity_level(cfg, t["rarity"]), gp.thing_title(t).lower()))
-        return things[: self.RESULTS]
+        things.sort(key=lambda t: (-counts[t["id"]], -gp.rarity_level(cfg, t["rarity"]), self._title(t).lower()))
+        return [self._dest(), *things][: self.RESULTS]
 
     def search(self, query: str, build: bool = True) -> None:
         self.query = query.strip()
@@ -3322,6 +3338,8 @@ class ThingsView(discord.ui.LayoutView):
             wanted = gp._plain(self.query)
             seen = {f["id"] for f in found}
             found += [{"thing": "object", **o} for o in cfg.get("objects", []) if o["id"] not in seen and wanted in gp._plain(o["set"])]
+            if wanted in gp._plain(cfg["banner_name"]) or wanted in ("destacado", "dest"):
+                found.insert(0, self._dest())
         self.results = found[: self.RESULTS]
         self.selected = self.results[0]["id"] if len(self.results) == 1 else None
         self.mode = None
@@ -3332,6 +3350,8 @@ class ThingsView(discord.ui.LayoutView):
     def _item(self) -> dict[str, Any] | None:
         if self.selected is None:
             return None
+        if self.selected == DEST_KEY:
+            return self._dest()
         cfg = self.store.config(self.guild.id)
         found = gp.game_object(cfg, self.selected)
         if found is not None:
@@ -3341,6 +3361,8 @@ class ThingsView(discord.ui.LayoutView):
 
     @staticmethod
     def _kind(item: dict[str, Any]) -> str:
+        if item["thing"] == "dest":
+            return "Premio destacado del banner"
         if item["thing"] == "object":
             return f"Objeto · {item['set']}"
         return gp.SLOT_NAMES.get(item["slot"], "Cosmético")
@@ -3352,10 +3374,11 @@ class ThingsView(discord.ui.LayoutView):
         cfg = self.store.config(self.guild.id)
         box = discord.ui.Container(accent_color=RED)
         box.add_item(discord.ui.TextDisplay(
-            "## 🛠️ Cosméticos y objetos\n-# Busca algo y dáselo o quítaselo a una persona, a varias o a todo el mundo. Solo lo ves tú."
+            "## 🛠️ Cosméticos y objetos\n-# Pulsa **✦ Destacado** para el premio del banner, o busca algo, y dáselo o quítaselo a una persona, a varias o a todo el mundo. Solo lo ves tú."
         ))
         row = discord.ui.ActionRow()
-        row.add_item(_action("🔎 Buscar", self._open_search, discord.ButtonStyle.primary))
+        row.add_item(_action("✦ Destacado", self._pick_dest, discord.ButtonStyle.primary))
+        row.add_item(_action("🔎 Buscar", self._open_search))
         if self.query:
             row.add_item(_action("Limpiar búsqueda", self._clear))
         box.add_item(row)
@@ -3373,9 +3396,9 @@ class ThingsView(discord.ui.LayoutView):
                 placeholder="Elige uno",
                 options=[
                     discord.SelectOption(
-                        label=_clip(gp.thing_title(t), 95), value=t["id"], default=t["id"] == self.selected,
+                        label=_clip(self._title(t), 95), value=t["id"], default=t["id"] == self.selected,
                         description=_clip(f"{self._kind(t)} · {gp.rarity(cfg, t['rarity'])['name']} · "
-                                          f"{_plural(len(self.store.owners(self.guild.id, t['id'])), 'persona', 'personas')}", 95),
+                                          f"{_plural(len(self._owners(t['id'])), 'persona', 'personas')}", 95),
                     )
                     for t in results
                 ],
@@ -3397,10 +3420,15 @@ class ThingsView(discord.ui.LayoutView):
         item = self._item()
         if item is not None:
             _gap(box, line=True, large=True)
-            owners = self.store.owners(self.guild.id, item["id"])
-            who = ", ".join(f"<@{u}>" for u in owners[:15]) + (f" y {len(owners) - 15} más" if len(owners) > 15 else "")
+            owners = self._owners(item["id"])
+            if item["thing"] == "dest":
+                times = dict(self.store.banner_winners(self.guild.id))
+                who = ", ".join(f"<@{u}> ×{times[u]}" for u in owners[:15])
+            else:
+                who = ", ".join(f"<@{u}>" for u in owners[:15])
+            who += f" y {len(owners) - 15} más" if len(owners) > 15 else ""
             box.add_item(discord.ui.TextDisplay(
-                f"### {_clip(gp.thing_title(item), 80)}\n"
+                f"### {_clip(self._title(item), 80)}\n"
                 f"{self._kind(item)} · {_rarity_dot(cfg, item['rarity'])} {gp.rarity(cfg, item['rarity'])['name']}\n"
                 f"Lo tienen · **{_plural(len(owners), 'persona', 'personas')}**" + (f"\n-# {who}" if owners else "")
             ))
@@ -3430,6 +3458,11 @@ class ThingsView(discord.ui.LayoutView):
         self.add_item(box)
 
     # acciones ----------------------------------------------------------------
+
+    async def _pick_dest(self, interaction: discord.Interaction) -> None:
+        self.selected, self.mode, self.notice = DEST_KEY, None, ""
+        self._build()
+        await interaction.response.edit_message(view=self)
 
     async def _open_search(self, interaction: discord.Interaction) -> None:
         await interaction.response.send_modal(ThingSearchModal(self))
@@ -3464,12 +3497,15 @@ class ThingsView(discord.ui.LayoutView):
                 if member.bot:
                     lines.append(f"{member.mention}: ❌ es un bot")
                     continue
+                if item["thing"] == "dest":
+                    lines.append(f"{member.mention}: {await self._grant_dest(member, give)}")
+                    continue
                 error = self.store.grant_thing(self.guild.id, member.id, item["id"], give=give)
                 lines.append(f"{member.mention}: {'❌ ' + error if error else '✅ dado' if give else '✅ quitado'}")
             log.info("Gachapon en %s: %s %s %s a %s", self.guild.id, interaction.user.id, "da" if give else "quita",
                      item["id"], [m.id for m in users.values])
             self.mode = None
-            self.notice = f"**{_clip(gp.thing_title(item), 60)}**\n" + "\n".join(lines)
+            self.notice = f"**{_clip(self._title(item), 60)}**\n" + "\n".join(lines)
             self._build()
             await interaction.response.edit_message(view=self, allowed_mentions=NO_MENTIONS)
 
@@ -3479,12 +3515,50 @@ class ThingsView(discord.ui.LayoutView):
         item = self._item()
         if item is None:
             return
-        removed = self.store.remove_from_all(self.guild.id, item["id"])
+        if item["thing"] == "dest":
+            people = self.store.remove_banner_from_all(self.guild.id)
+            for uid in people:
+                await self._banner_role(self.guild.get_member(uid), give=False)
+            self._banner_changed()
+            removed = len(people)
+        else:
+            removed = self.store.remove_from_all(self.guild.id, item["id"])
         log.info("Gachapon en %s: %s quita %s a %s personas", self.guild.id, interaction.user.id, item["id"], removed)
         self.mode = None
-        self.notice = f"🗑️ Quitado **{_clip(gp.thing_title(item), 60)}** a {_plural(removed, 'persona', 'personas')}."
+        self.notice = f"🗑️ Quitado **{_clip(self._title(item), 60)}** a {_plural(removed, 'persona', 'personas')}."
         self._build()
         await interaction.response.edit_message(view=self, allowed_mentions=NO_MENTIONS)
+
+    # el destacado ---------------------------------------------------------------
+
+    async def _grant_dest(self, member: discord.abc.User, give: bool) -> str:
+        """Da o quita una vez el destacado, con su rol y el banner al día."""
+        error, left = self.store.grant_banner(self.guild.id, member.id, give)
+        if error:
+            return f"❌ {error}"
+        if give:
+            await self._banner_role(member, give=True)
+        elif left == 0:
+            await self._banner_role(member, give=False)
+        self._banner_changed()
+        return f"✅ {'dado' if give else 'quitado'} · lo tiene {_plural(left, 'vez', 'veces')}"
+
+    async def _banner_role(self, member: Any, give: bool) -> None:
+        if not isinstance(member, discord.Member):
+            return
+        if give:
+            await _grant_banner_role(self.guild, member, self.store.config(self.guild.id))
+            return
+        role_id = self.store.config(self.guild.id).get("banner_role_id")
+        role = self.guild.get_role(int(role_id)) if role_id else None
+        if role is not None and role in member.roles:
+            with suppress(discord.HTTPException):
+                await member.remove_roles(role, reason="Gachapon: un admin le quita el destacado")
+
+    def _banner_changed(self) -> None:
+        """Los ganadores salen en el banner: se vuelve a dibujar."""
+        _banner_cache.pop(self.guild.id, None)
+        schedule_banner_refresh(self.bot, self.guild.id, delay=1)
 
 
 # ---------------------------------------------------------------------------
