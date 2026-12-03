@@ -140,9 +140,23 @@ RESULT_TEXT = {
 }
 
 
+def instant(hand: dict[str, Any]) -> bool:
+    """La mano se resolvió al repartir (blackjack de salida de alguien), sin jugar."""
+    return hand["done"] and len(hand["player"]) == 2 and (is_natural(hand["player"]) or is_natural(hand["dealer"]))
+
+
+def headline(hand: dict[str, Any]) -> str:
+    """Resultado en pocas palabras (para la animación)."""
+    if instant(hand) and is_natural(hand["dealer"]):
+        return "Blackjack los dos" if is_natural(hand["player"]) else "El crupier tiene blackjack"
+    return RESULT_TEXT.get(hand["result"] or "", "")
+
+
 def describe(hand: dict[str, Any]) -> str:
     me, _ = total(hand["player"])
     dealer, _ = total(hand["dealer"])
+    if instant(hand) and is_natural(hand["dealer"]):
+        return "Empate: blackjack los dos" if is_natural(hand["player"]) else f"El crupier tiene blackjack de salida · tú {me}"
     text = RESULT_TEXT.get(hand["result"] or "", "")
     if hand["result"] == "bust":
         return f"{text} con {me}"

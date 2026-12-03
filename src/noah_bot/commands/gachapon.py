@@ -1195,13 +1195,15 @@ async def _blackjack(interaction: discord.Interaction, message: discord.Message,
         if hand["done"]:
             net = _bj_net(hand)
             big = f"+{net} ec" if net > 0 else "±0" if net == 0 else f"−{-net} ec"
-            animation = await anim_cache.render_now(anim.render_bj_duel, hand["player"], hand["dealer"], hand["result"], big, bj.RESULT_TEXT[hand["result"]])
+            animation = await anim_cache.render_now(anim.render_bj_duel, hand["player"], hand["dealer"], hand["result"], big, bj.headline(hand))
             await _play(interaction, message, session, animation, "blackjack.gif")
             mark = "🏆" if net > 0 else "🤝" if net == 0 else "💀"
             money = f"**+{net} ec**" if net > 0 else "recuperas la apuesta" if net == 0 else f"**−{-net} ec**"
             session.last = f"{mark} **{bj.describe(hand)}** · {money}"
             if hand["doubled"]:
                 session.last += "\n-# Doblaste la apuesta."
+            if bj.instant(hand):
+                session.last += "\n-# Blackjack de salida: la mano se decide al repartir, sin pedir ni plantarte."
             store.add_history(guild.id, interaction.user.id, "bj", f"{bj.describe(hand)} · {hand['bet']} ec · {_bj_outcome(hand)}")
             if hand["result"] == "blackjack":
                 await _announce(message.channel, f"🂡 <@{interaction.user.id}> ha sacado **blackjack** de salida: **+{net} ec**.", interaction.user.id)
