@@ -18,13 +18,10 @@ import functools
 import hashlib
 import json
 import logging
-import multiprocessing
 import os
-import pickle
 import random
 import shutil
-from concurrent.futures import ProcessPoolExecutor
-from concurrent.futures.process import BrokenProcessPool
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable
 
@@ -40,32 +37,16 @@ STAR_VARIANTS = 1
 Render = Callable[[int], anim.Animation]
 
 
-# Los GIF se dibujan en procesos aparte: así varias personas pueden tirar a la vez (cada
-# una en un núcleo) y el bot no se queda sin CPU para responder mientras tanto.
-RENDER_WORKERS = max(2, min(3, os.cpu_count() or 2))
-_pool: ProcessPoolExecutor | None = None
-
-
-def _get_pool() -> ProcessPoolExecutor:
-    global _pool
-    if _pool is None:
-        # «spawn»: procesos limpios (sin copiar los hilos ni los candados del bot).
-        _pool = ProcessPoolExecutor(RENDER_WORKERS, mp_context=multiprocessing.get_context("spawn"))
-    return _pool
+# Los GIF se dibujan en varios hilos a la vez: Pillow y numpy sueltan el GIL en lo pesado
+# (desenfoques, redimensionar, cuantizar), así que varias tiradas avanzan en paralelo.
+# Hilos y no procesos: los procesos nuevos vuelven a cargar el programa al arrancar y,
+# según cómo se lance el bot, pueden romper el arranque o comerse la RAM.
+RENDER_WORKERS = max(2, min(4, os.cpu_count() or 2))
+_pool = ThreadPoolExecutor(RENDER_WORKERS, thread_name_prefix="gachapon-anim")
 
 
 async def run_render(render: Callable[..., anim.Animation], *args: Any) -> anim.Animation:
-    """Dibuja en un proceso aparte; si no se puede (p. ej. el proceso murió), en un hilo."""
-    global _pool
-    job = functools.partial(render, *args)
-    try:
-        return await asyncio.get_running_loop().run_in_executor(_get_pool(), job)
-    except BrokenProcessPool:
-        log.warning("Los procesos de animación se cayeron; se vuelven a crear")
-        _pool = None
-    except (pickle.PicklingError, AttributeError, OSError, RuntimeError):
-        log.warning("No se pudo dibujar en otro proceso; se dibuja aquí", exc_info=True)
-    return await asyncio.to_thread(job)
+    return await asyncio.get_running_loop().run_in_executor(_pool, functools.partial(render, *args))
 
 
 def _short(text: str) -> str:
