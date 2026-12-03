@@ -4,8 +4,10 @@ Para cuando no hay acceso a la consola del servidor donde corre el bot. Solo usa
 biblioteca estándar y la API REST de Discord con el token del bot, así que funciona
 aunque el bot no llegue a conectarse (o ni siquiera a importar sus comandos).
 
-Manda un privado a quien es dueño de la aplicación del bot (o al canal de
-NOAH_REPORT_CHANNEL_ID, si está en el .env):
+Sin configurar nada, los fallos salen en el canal donde se juega al gachapon (el del
+último banner) y, si no se puede, por privado a quien es dueño de la aplicación del bot.
+Con NOAH_REPORT_CHANNEL_ID en el .env, en ese canal. El «arrancado» va solo por privado
+(para no llenar el canal de juego en cada reinicio).
 
 - Al arrancar bien: versión (commit), Python y lo que ha tardado.
 - Si el arranque falla: la traza completa del error, en un .txt adjunto.
@@ -90,6 +92,7 @@ class BootReporter:
         self.loop_beat = time.monotonic()
         self.loop_alive = False
         self._channel: str | None = os.getenv("NOAH_REPORT_CHANNEL_ID") or None
+        self._dm: str | None = None
         self._errors: list[str] = []
         self._errors_lock = threading.Lock()
         self._last_error_sent = 0.0
@@ -107,37 +110,66 @@ class BootReporter:
             data = resp.read()
         return json.loads(data) if data else None
 
-    def _target(self) -> str | None:
-        if self._channel:
-            return self._channel
+    @staticmethod
+    def _game_channels() -> list[str]:
+        """Canales con banners del gachapon (el último primero), leídos de gachapon.json."""
+        try:
+            state = json.loads(Path("gachapon.json").read_text("utf-8"))
+        except Exception:
+            return []
+        out: list[str] = []
+        for guild in (state.get("guilds") or {}).values():
+            for banner in reversed((guild or {}).get("banners") or []):
+                cid = str(banner.get("channel_id") or "")
+                if cid and cid not in out:
+                    out.append(cid)
+        return out
+
+    def _post(self, channel: str, text: str, attachment: str | None, name: str) -> None:
+        payload = {"content": text[:1900], "allowed_mentions": {"parse": []}}
+        if attachment is None:
+            self._request("POST", f"/channels/{channel}/messages", json.dumps(payload).encode())
+            return
+        boundary = uuid.uuid4().hex
+        body = (
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"payload_json\"\r\n"
+            f"Content-Type: application/json\r\n\r\n{json.dumps(payload)}\r\n"
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=\"{name}\"\r\n"
+            f"Content-Type: text/plain; charset=utf-8\r\n\r\n"
+        ).encode() + attachment.encode("utf-8", "replace") + f"\r\n--{boundary}--\r\n".encode()
+        self._request("POST", f"/channels/{channel}/messages", body, f"multipart/form-data; boundary={boundary}")
+
+    def _owner_dm(self) -> str | None:
+        if self._dm:
+            return self._dm
         app = self._request("GET", "/oauth2/applications/@me")
         owner = (app.get("team") or {}).get("owner_user_id") or (app.get("owner") or {}).get("id")
         if not owner:
             return None
         dm = self._request("POST", "/users/@me/channels", json.dumps({"recipient_id": str(owner)}).encode())
-        self._channel = dm["id"]
-        return self._channel
+        self._dm = dm["id"]
+        return self._dm
 
-    def send(self, text: str, attachment: str | None = None, name: str = "noah-traza.txt") -> None:
-        """Manda un mensaje (y un .txt con todo, si hay). No lanza nunca."""
+    def send(self, text: str, attachment: str | None = None, name: str = "noah-traza.txt", *, public: bool = True) -> None:
+        """Manda un mensaje (y un .txt con todo, si hay): al canal del gachapon (o el del .env) y,
+        si no se puede, por privado al dueño del bot. Con `public=False`, solo por privado.
+        No lanza nunca."""
         if not self.enabled:
             return
+        targets: list[str] = []
+        if public:
+            targets = [self._channel] if self._channel else self._game_channels()[:3]
+        for channel in targets:
+            try:
+                self._post(channel, text, attachment, name)
+                self._channel = channel  # este funciona: a partir de ahora, aquí
+                return
+            except Exception as exc:
+                print(f"[bootreport] no se pudo mandar al canal {channel}: {exc!r}", file=sys.stderr)
         try:
-            channel = self._target()
-            if channel is None:
-                return
-            payload = {"content": text[:1900], "allowed_mentions": {"parse": []}}
-            if attachment is None:
-                self._request("POST", f"/channels/{channel}/messages", json.dumps(payload).encode())
-                return
-            boundary = uuid.uuid4().hex
-            body = (
-                f"--{boundary}\r\nContent-Disposition: form-data; name=\"payload_json\"\r\n"
-                f"Content-Type: application/json\r\n\r\n{json.dumps(payload)}\r\n"
-                f"--{boundary}\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=\"{name}\"\r\n"
-                f"Content-Type: text/plain; charset=utf-8\r\n\r\n"
-            ).encode() + attachment.encode("utf-8", "replace") + f"\r\n--{boundary}--\r\n".encode()
-            self._request("POST", f"/channels/{channel}/messages", body, f"multipart/form-data; boundary={boundary}")
+            dm = self._owner_dm()
+            if dm:
+                self._post(dm, text, attachment, name)
         except Exception as exc:  # sin red, token malo…: que no tumbe nada
             print(f"[bootreport] no se pudo mandar el informe: {exc!r}", file=sys.stderr)
 
@@ -197,7 +229,7 @@ class BootReporter:
             return
         self.ready.set()
         took = time.monotonic() - self.started
-        self.send(f"✅ **Noah arrancado** en {took:.0f} s\n-# {self.version} · Python {platform.python_version()}")
+        self.send(f"✅ **Noah arrancado** en {took:.0f} s\n-# {self.version} · Python {platform.python_version()}", public=False)
 
     def queue_error(self, text: str) -> None:
         with self._errors_lock:
