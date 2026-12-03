@@ -322,7 +322,7 @@ def build_banner_view(guild: discord.Guild, store: gp.GachaponStore, session: Se
         if hand:
             info = f"{coins} · en juego **{hand['bet']} ec**\n-# Pide carta, plántate o dobla (solo con las dos primeras). El crupier se planta en 17."
         else:
-            info = f"{coins} · apuestas **{session.bj_bet} ec**\n-# Blackjack de salida paga 3:2 y ganar, ×2. El crupier se planta en 17. Sin dividir."
+            info = f"{coins} · apuestas **{session.bj_bet} ec**\n-# Blackjack de salida paga 6:5 y ganar, ×1,9. El crupier se planta en 17. Sin dividir."
     elif mode == "reel":
         info = f"{coins} · 🎟️ **{_plural(user['r_tokens'], 'tirada', 'tiradas')}** de cinta"
         if user.get("x_tokens"):
@@ -1508,7 +1508,7 @@ class CommandsView(discord.ui.LayoutView):
         entries = [
             ("👤 Tu perfil", "Tus ecos y lo que llevas puesto", "Abrir", self._profile, GREY_BUTTON),
             ("🎰 Ruleta", "Rojo o negro ×2, verde ×36", "Jugar", self._turn("casino"), GREY_BUTTON),
-            ("🃏 Blackjack", "Contra el crupier · blackjack paga 3:2", "Jugar", self._turn("bj"), GREY_BUTTON),
+            ("🃏 Blackjack", "Contra el crupier · blackjack paga 6:5", "Jugar", self._turn("bj"), GREY_BUTTON),
             ("🎞️ Cinta", f"{cfg['spin_price']} ec la tirada · la primera del día gratis", "Jugar", self._turn("reel"), GREY_BUTTON),
             ("✦ Gacha", "Objetos, etiquetas, cosméticos y el destacado", "Jugar", self._turn("gacha"), discord.ButtonStyle.primary),
             ("🗃️ Colección", "Todo lo que ha salido en el servidor", "Ver", self._collection, GREY_BUTTON),
@@ -2448,7 +2448,7 @@ def build_rules_view(cfg: dict[str, Any]) -> discord.ui.LayoutView:
     box.add_item(discord.ui.TextDisplay(
         f"### 🃏 Blackjack\n-# Apuestas de 1 a {gp.CASINO_MAX_BET} ec · {bj.DECKS} barajas\n"
         "Gana quien se acerque más a 21 sin pasarse. El crupier pide hasta 17 y se planta.\n"
-        "-# Blackjack de salida paga 3:2 · ganar, ×2 · empate, te devuelve la apuesta · doblar solo con las dos primeras · sin dividir."
+        "-# Blackjack de salida paga 6:5 · ganar, ×1,9 · empate, te devuelve la apuesta · doblar solo con las dos primeras · sin dividir."
     ))
     _gap(box, line=True, large=True)
 

@@ -2,7 +2,8 @@
 
 - Seis barajas, se barajan en cada mano.
 - El crupier pide hasta 17 y se planta en cualquier 17.
-- Blackjack de salida (as y figura o 10) paga 3:2; ganar paga 1:1; empatar devuelve la apuesta.
+- Blackjack de salida (as y figura o 10) paga 6:5; ganar paga ×1,9 (la apuesta y un 90 % más);
+  empatar devuelve la apuesta. Así la banca se queda de media un 7-10 % de lo apostado.
 - Doblar: solo con las dos primeras cartas; dobla la apuesta, recibes una carta y te plantas.
 - Sin dividir ni seguro, para que sea rápido.
 
@@ -16,6 +17,12 @@ RANKS = ("A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K")
 SUITS = ("s", "h", "d", "c")  # picas, corazones, diamantes, tréboles
 DECKS = 6
 DEALER_STANDS = 17
+WIN_PROFIT = 0.9  # ganar: te llevas la apuesta y esto por cada ec apostado
+NATURAL_PROFIT = 1.2  # blackjack de salida (6:5)
+
+
+def _profit(bet: int, k: float) -> int:
+    return max(1, int(bet * k))  # redondeo a favor de la banca, como en un casino
 
 
 def new_shoe(rng: random.Random) -> list[str]:
@@ -103,15 +110,15 @@ def _finish(hand: dict[str, Any]) -> None:
     if natural and dealer_natural:
         result, payout = "push", bet
     elif natural:
-        result, payout = "blackjack", bet + bet * 3 // 2
+        result, payout = "blackjack", bet + _profit(bet, NATURAL_PROFIT)
     elif dealer_natural:
         result, payout = "lose", 0
     elif me > 21:
         result, payout = "bust", 0
     elif dealer > 21:
-        result, payout = "dealer_bust", bet * 2
+        result, payout = "dealer_bust", bet + _profit(bet, WIN_PROFIT)
     elif me > dealer:
-        result, payout = "win", bet * 2
+        result, payout = "win", bet + _profit(bet, WIN_PROFIT)
     elif me == dealer:
         result, payout = "push", bet
     else:
