@@ -129,12 +129,20 @@ def add_glow(canvas: np.ndarray, cx: float, cy: float, radius: float, rgb, k: fl
     canvas[ya:yb, xa:xb] += disc[ya - y0 : yb - y0, xa - x0 : xb - x0, None] * (np.array(rgb, dtype=np.float32) * k)
 
 
+@lru_cache(maxsize=48)
+def _sky_with_mist(seed: int, off: int, mist_k: float) -> np.ndarray:
+    """Cielo + niebla en una posición: la niebla solo avanza cada 3 fotogramas, así que se repite."""
+    tex = _mist_texture(seed)
+    img = _sky(seed) + tex[:, off : off + W, None] * (MIST * mist_k)
+    img.setflags(write=False)
+    return img
+
+
 def background(t_ms: float, *, seed: int = 3, mist_speed: float = 0.012, mist_k: float = 1.0,
                halo: tuple[float, float, float, float] | None = None) -> np.ndarray:
-    img = _sky(seed).copy()
     tex = _mist_texture(seed)
     off = int((t_ms // MIST_STEP_MS) * MIST_STEP_MS * mist_speed) % (tex.shape[1] - W)
-    img += tex[:, off : off + W, None] * (MIST * mist_k)
+    img = _sky_with_mist(seed, off, round(mist_k, 2)).copy()
     if halo:
         hx, hy, hr, hk = halo
         add_glow(img, hx, hy, hr, MOON, hk)
@@ -161,10 +169,14 @@ class Light:
         base = np.asarray(self.img, dtype=np.float32)
         if bloom <= 0:
             return base
-        small = np.asarray(self.img.filter(ImageFilter.GaussianBlur(3)), dtype=np.float32)
-        wide = self.img.resize((W // 4, H // 4), Image.Resampling.BILINEAR).filter(ImageFilter.GaussianBlur(4))
-        big = np.asarray(wide.resize((W, H), Image.Resampling.BILINEAR), dtype=np.float32)
-        return base + (small * 0.9 + big * 1.6) * bloom
+        # Los dos desenfoques, a media y a un cuarto de resolución: casi igual y mucho más rápido.
+        # Se suman a media resolución y se amplían de una vez (al ser borroso, no se nota).
+        half = self.img.resize((W // 2, H // 2), Image.Resampling.BILINEAR)
+        small = np.asarray(half.filter(ImageFilter.GaussianBlur(1.5)), dtype=np.float32)
+        wide = half.resize((W // 4, H // 4), Image.Resampling.BILINEAR).filter(ImageFilter.GaussianBlur(4))
+        big = np.asarray(wide.resize((W // 2, H // 2), Image.Resampling.BILINEAR), dtype=np.float32)
+        glow = (small * (0.9 * bloom) + big * (1.6 * bloom)).repeat(2, axis=0).repeat(2, axis=1)
+        return base + glow
 
 
 def scale(rgb, k: float) -> tuple[int, int, int]:
@@ -284,7 +296,7 @@ def compose(bg: np.ndarray, light: Light | None = None, *, bloom: float = 1.0, f
         cw, ch = W / zoom, H / zoom
         x0 = min(max(0.0, zx - cw / 2), W - cw)
         y0 = min(max(0.0, zy - ch / 2), H - ch)
-        out = out.resize((W, H), Image.Resampling.BICUBIC, box=(x0, y0, x0 + cw, y0 + ch))
+        out = out.resize((W, H), Image.Resampling.BILINEAR, box=(x0, y0, x0 + cw, y0 + ch))
     if bars > 0:
         h = int(BAR * bars)
         draw = ImageDraw.Draw(out)
@@ -313,7 +325,7 @@ def _gif(frames: list[Image.Image], durations: list[int], accents=()) -> bytes:
     solo manda los píxeles que cambian de verdad; el resto va transparente y se ve el anterior."""
     if GIF_SCALE != 1.0:
         size = (round(W * GIF_SCALE), round(H * GIF_SCALE))
-        frames = [frame.resize(size, Image.Resampling.LANCZOS) for frame in frames]
+        frames = [frame.resize(size, Image.Resampling.BILINEAR, reducing_gap=None) for frame in frames]
     fw, fh = frames[0].size
     # Además de fotogramas repartidos, los más brillantes (destellos, estallidos): si no,
     # se quedan sin tonos y se ven a escalones.
@@ -942,7 +954,7 @@ def _ball_trail(u: float, motion: tuple[Any, ...], max_deg: float = 70.0) -> lis
 
 
 def _wheel_layer(wheel_deg: float) -> Image.Image:
-    wheel = _wheel().rotate(-wheel_deg, resample=Image.Resampling.BICUBIC)
+    wheel = _wheel().rotate(-wheel_deg, resample=Image.Resampling.BILINEAR)
     layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     layer.alpha_composite(wheel, (int(W / 2 - wheel.width / 2), int(H / 2 - wheel.height / 2)))
     return layer

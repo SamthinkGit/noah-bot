@@ -460,7 +460,7 @@ async def _prepare_mode(bot: discord.Client, guild: discord.Guild, session: Sess
     elif mode == "bj":
         hand = store.bj_hand(guild.id, user_id)
         if hand:  # una mano que se quedó a medias (p. ej. tras reiniciar el bot)
-            animation = await asyncio.to_thread(anim.render_bj_focus, hand["player"], hand["dealer"], len(hand["player"]), hand["bet"])
+            animation = await anim_cache.render_now(anim.render_bj_focus, hand["player"], hand["dealer"], len(hand["player"]), hand["bet"])
             session.screen = ("blackjack.png", animation.still)
             session.last = "🃏 Tenías una mano a medias: sigue donde la dejaste."
         else:
@@ -882,7 +882,7 @@ async def _spin_multi(interaction: discord.Interaction, message: discord.Message
         pity_added = store.claim_daily_pity(guild.id, interaction.user.id)
         rolls = [store.roll_roulette(guild.id, interaction.user.id) for _ in range(count)]
         cfg = rolls[-1]["config"]
-        animation = await asyncio.to_thread(anim.render_super_reel, cfg, rolls, f"Tirada ×{count}", _reel_summary(cfg, rolls))
+        animation = await anim_cache.render_now(anim.render_super_reel, cfg, rolls, f"Tirada ×{count}", _reel_summary(cfg, rolls))
         await _play(interaction, message, session, animation, "cinta.gif")
         session.double = sum(1 for roll in rolls if roll["reward"]["kind"] == "don")
         lines = [f"**Tirada ×{count}**"] + [_roulette_line(cfg, roll) for roll in rolls]
@@ -1053,7 +1053,7 @@ async def _pull(interaction: discord.Interaction, message: discord.Message, sess
             store.track_event(guild.id, interaction.user.id, "gacha_multi")
         if many:
             pulls = [_gacha_card(store, cfg, result) for result in results]
-            animation = await asyncio.to_thread(anim.render_super_gacha, cfg, pulls)
+            animation = await anim_cache.render_now(anim.render_super_gacha, cfg, pulls)
             await _play(interaction, message, session, animation, "gacha.gif")
             lines = [f"**Tirada ×{count}**"] + [_gacha_line(cfg, result) for result in results]
             lines.append(f"-# Pity {gp_fmt(results[-1]['pity'])}/{cfg['hard_pity']}")
@@ -1139,7 +1139,7 @@ async def _blackjack(interaction: discord.Interaction, message: discord.Message,
         if hand["done"]:
             net = _bj_net(hand)
             big = f"+{net} ec" if net > 0 else "±0" if net == 0 else f"−{-net} ec"
-            animation = await asyncio.to_thread(anim.render_bj_duel, hand["player"], hand["dealer"], hand["result"], big, bj.RESULT_TEXT[hand["result"]])
+            animation = await anim_cache.render_now(anim.render_bj_duel, hand["player"], hand["dealer"], hand["result"], big, bj.RESULT_TEXT[hand["result"]])
             await _play(interaction, message, session, animation, "blackjack.gif")
             mark = "🏆" if net > 0 else "🤝" if net == 0 else "💀"
             money = f"**+{net} ec**" if net > 0 else "recuperas la apuesta" if net == 0 else f"**−{-net} ec**"
@@ -1151,7 +1151,7 @@ async def _blackjack(interaction: discord.Interaction, message: discord.Message,
                 await _announce(message.channel, f"🂡 <@{interaction.user.id}> ha sacado **blackjack** de salida: **+{net} ec**.", interaction.user.id)
         else:
             new_from = 0 if before is None else len(before["player"])
-            animation = await asyncio.to_thread(anim.render_bj_focus, hand["player"], hand["dealer"], new_from, hand["bet"])
+            animation = await anim_cache.render_now(anim.render_bj_focus, hand["player"], hand["dealer"], new_from, hand["bet"])
             await _play(interaction, message, session, animation, "blackjack.gif")
             value, soft = bj.total(hand["player"])
             session.last = f"🃏 Tienes **{value}**{' (blando)' if soft else ''} · el crupier enseña **{bj.rank(hand['dealer'][0])}**"

@@ -13,13 +13,14 @@ una que aún no está, se genera en el momento como antes.
 """
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
 import random
 import shutil
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, AsyncIterator, Callable
 
 from noah_bot.modules import gachapon as gp
 from noah_bot.modules import gachapon_anim as anim
@@ -42,6 +43,27 @@ class AnimationCache:
         self.root = Path(root)
         self._locks: dict[str, asyncio.Lock] = {}
         self._warming: dict[str, asyncio.Task] = {}
+        # Tiradas que se están dibujando ahora mismo para alguien: mientras haya alguna, lo de
+        # segundo plano se espera (si no, le quita la CPU a quien está jugando).
+        self._foreground = 0
+        self._prewarm_lock = asyncio.Lock()  # un servidor detrás de otro, no todos a la vez
+
+    @contextlib.asynccontextmanager
+    async def foreground(self) -> AsyncIterator[None]:
+        self._foreground += 1
+        try:
+            yield
+        finally:
+            self._foreground -= 1
+
+    async def render_now(self, render: Callable[..., anim.Animation], *args: Any) -> anim.Animation:
+        """Dibuja algo que no va a la caché (blackjack, tiradas ×5) con prioridad."""
+        async with self.foreground():
+            return await asyncio.to_thread(render, *args)
+
+    async def _yield_to_players(self) -> None:
+        while self._foreground:
+            await asyncio.sleep(0.25)
 
     # -- firmas y rutas ------------------------------------------------------
 
@@ -88,7 +110,8 @@ class AnimationCache:
                 if animation is not None:
                     return animation
             variant = random.randrange(variants)
-            animation = await asyncio.to_thread(render, variant)
+            async with self.foreground():
+                animation = await asyncio.to_thread(render, variant)
             await asyncio.to_thread(self._save, folder, key, variant, animation)
             return animation
 
@@ -164,19 +187,26 @@ class AnimationCache:
             await asyncio.to_thread(self._clean, SHARED, ART_VERSION)
         made = 0
         try:
-            work: list[tuple[str, str, str, Render, int]] = [(scope, signature, *job) for job in await asyncio.to_thread(self._jobs, cfg, image_for)]
+            # Primero lo que más se juega y antes se nota: la ruleta (37 números), la moneda y la
+            # cinta. Las estrellas del gacha (cientos, una por premio) van al final.
+            work: list[tuple[str, str, str, Render, int]] = []
             if include_casino:
                 for number in gp.CASINO_WHEEL:
                     work.append((SHARED, ART_VERSION, f"ruleta{number}", lambda seed, n=number: anim.render_casino(n, seed=seed), 1))
-            for job_scope, job_sig, key, render, variants in work:
-                folder = self._dir(job_scope, job_sig)
-                for variant in range(variants):
-                    if (folder / f"{key}-{variant}.json").exists():
-                        continue
-                    animation = await asyncio.to_thread(render, variant)
-                    await asyncio.to_thread(self._save, folder, key, variant, animation)
-                    made += 1
-                    await asyncio.sleep(0.05)  # deja respirar al bot entre animación y animación
+            jobs = await asyncio.to_thread(self._jobs, cfg, image_for)
+            jobs.sort(key=lambda job: 0 if job[0].startswith("moneda") else 1 if job[0].startswith("cinta") else 2)
+            work += [(scope, signature, *job) for job in jobs]
+            async with self._prewarm_lock:
+                for job_scope, job_sig, key, render, variants in work:
+                    folder = self._dir(job_scope, job_sig)
+                    for variant in range(variants):
+                        if (folder / f"{key}-{variant}.json").exists():
+                            continue
+                        await self._yield_to_players()
+                        animation = await asyncio.to_thread(render, variant)
+                        await asyncio.to_thread(self._save, folder, key, variant, animation)
+                        made += 1
+                        await asyncio.sleep(0.05)  # deja respirar al bot entre animación y animación
         except asyncio.CancelledError:
             raise
         except Exception:
