@@ -58,6 +58,8 @@ RUSH_MINUTES = 20
 BET_PLAYERS = 3  # gente que tenía que entrar en una apuesta para «Corredor de apuestas» (archivada)
 ALLIN_MIN = 10  # «All in» solo cuenta si apuestas al menos esto
 DAILY_COUNT = 4  # diarias que salen cada día
+DAILY_EASY_MAX = 15  # hasta aquí, fácil (sale una al día)
+DAILY_HARD_MIN = 30  # desde aquí, difícil (sale una al día); lo de en medio, normal (salen dos)
 
 DAILY_POOL = (
     # Por estar por el server
@@ -179,9 +181,9 @@ def todays_dailies(guild_key: str, today: str) -> tuple[Daily, ...]:
     pero iguales para todos (la semilla es el servidor y el día)."""
     seed = int(hashlib.sha1(f"{guild_key}:{today}".encode()).hexdigest()[:12], 16)
     rng = random.Random(seed)
-    easy = [d for d in DAILY_POOL if d.reward <= 10]
-    normal = [d for d in DAILY_POOL if 10 < d.reward < 25]
-    hard = [d for d in DAILY_POOL if d.reward >= 25]
+    easy = [d for d in DAILY_POOL if d.reward <= DAILY_EASY_MAX]
+    normal = [d for d in DAILY_POOL if DAILY_EASY_MAX < d.reward < DAILY_HARD_MIN]
+    hard = [d for d in DAILY_POOL if d.reward >= DAILY_HARD_MIN]
     picked = [rng.choice(easy), *rng.sample(normal, 2), rng.choice(hard)]
     # Que no salgan dos del mismo contador (p. ej. «Fiel al rojo» y «Rojo hasta la muerte»).
     seen: set[str] = set()
