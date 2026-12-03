@@ -167,9 +167,26 @@ def _wrap(draw: ImageDraw.ImageDraw, text: str, font, width: float, max_lines: i
 # Tarjeta de resultado (gacha)
 
 
-def _card(rgb: tuple[int, int, int], name: str, rarity_name: str, stars: int, top: bool) -> Image.Image:
-    """Tarjeta RGBA con gema, nombre, rareza y estrellas. Sin emojis: Pillow no los pinta."""
+def _fit_image(data: bytes | None, box: int) -> Image.Image | None:
+    """Imagen de un objeto (PNG con transparencia) metida en un cuadrado de `box` px."""
+    if not data:
+        return None
+    try:
+        image = Image.open(io.BytesIO(data)).convert("RGBA")
+    except Exception:
+        return None
+    image.thumbnail((box, box), Image.Resampling.LANCZOS)
+    out = Image.new("RGBA", (box, box), (0, 0, 0, 0))
+    out.paste(image, ((box - image.width) // 2, (box - image.height) // 2), image)
+    return out
+
+
+@lru_cache(maxsize=64)
+def _card(rgb: tuple[int, int, int], name: str, rarity_name: str, stars: int, top: bool, image: bytes | None = None) -> Image.Image:
+    """Tarjeta RGBA con gema (o la imagen del objeto), nombre, rareza y estrellas. Sin
+    emojis: Pillow no los pinta."""
     cw, ch, pad = 196, 214, 28
+    picture = _fit_image(image, 92)  # antes de reutilizar el nombre para el lienzo
     image = Image.new("RGBA", (cw + pad * 2, ch + pad * 2), (0, 0, 0, 0))
     halo = Image.new("L", image.size, 0)
     ImageDraw.Draw(halo).rounded_rectangle((pad, pad, pad + cw, pad + ch), 14, fill=200 if top else 130)
@@ -192,15 +209,21 @@ def _card(rgb: tuple[int, int, int], name: str, rarity_name: str, stars: int, to
     gem = Image.new("RGBA", image.size, (0, 0, 0, 0))
     gdraw = ImageDraw.Draw(gem)
     gy = pad + 58
-    if top:
+    if picture is not None:
+        shadow = Image.new("RGBA", image.size, (0, 0, 0, 0))
+        shadow.paste(Image.new("RGBA", picture.size, rgb + (255,)), (int(cx - 46), gy - 50), picture)
+        image.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(9)))
+        image.alpha_composite(picture, (int(cx - 46), gy - 50))
+    elif top:
         gdraw.polygon(_star_points(cx, gy, 34, 9, 4), fill=rgb + (255,))
         gdraw.polygon(_star_points(cx, gy, 16, 5, 4), fill=(255, 255, 255, 230))
     else:
         gdraw.polygon([(cx, gy - 30), (cx + 26, gy), (cx, gy + 30), (cx - 26, gy)], fill=rgb + (255,))
         gdraw.polygon([(cx, gy - 30), (cx + 26, gy), (cx, gy - 4), (cx - 26, gy)], fill=_mix(rgb, (255, 255, 255), 0.45) + (255,))
-    glow = gem.filter(ImageFilter.GaussianBlur(10))
-    image.alpha_composite(glow)
-    image.alpha_composite(gem)
+    if picture is None:
+        glow = gem.filter(ImageFilter.GaussianBlur(10))
+        image.alpha_composite(glow)
+        image.alpha_composite(gem)
 
     name_font = _font(16)
     lines = _wrap(draw, name, name_font, cw - 24)
@@ -217,6 +240,142 @@ def _card(rgb: tuple[int, int, int], name: str, rarity_name: str, stars: int, to
         sx = cx - total / 2 + i * 18 + 7
         draw.polygon(_star_points(sx, pad + 190, 7.5, 3.2), fill=rgb)
     return image
+
+
+# ---------------------------------------------------------------------------
+# Cartas de la tirada ×5
+
+
+@lru_cache(maxsize=128)
+def mini_card(rgb: tuple[int, int, int], big: str, name: str, sub: str, stars: int, top: bool, image: bytes | None = None,
+              back: bool = False) -> Image.Image:
+    """Carta pequeña (84×116 + halo) para enseñar varias tiradas a la vez. `back`: el reverso."""
+    w, h, pad, k = 84, 116, 14, 3
+    big_img = Image.new("RGBA", ((w + pad * 2) * k, (h + pad * 2) * k), (0, 0, 0, 0))
+    x0, y0, x1, y1 = pad * k, pad * k, (pad + w) * k - 1, (pad + h) * k - 1
+    if not back:
+        halo = Image.new("L", big_img.size, 0)
+        ImageDraw.Draw(halo).rounded_rectangle((x0, y0, x1, y1), 10 * k, fill=220 if top else 120)
+        big_img.paste(Image.new("RGBA", big_img.size, rgb + (255,)), (0, 0), halo.filter(ImageFilter.GaussianBlur(9 * k)))
+    body = Image.new("RGB", (x1 - x0 + 1, y1 - y0 + 1), (14, 15, 19))
+    bd = ImageDraw.Draw(body)
+    top_rgb = (24, 26, 40) if back else _mix((14, 15, 19), rgb, 0.32)
+    for yy in range(body.height):
+        bd.line((0, yy, body.width, yy), fill=_mix(top_rgb, (12, 13, 16), min(1.0, yy / (body.height * 0.75))))
+    mask = Image.new("L", body.size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, body.width - 1, body.height - 1), 9 * k, fill=255)
+    big_img.paste(body, (x0, y0), mask)
+    draw = ImageDraw.Draw(big_img)
+    cx = (x0 + x1) / 2
+    if back:
+        draw.rounded_rectangle((x0, y0, x1, y1), 9 * k, outline=(58, 92, 245, 255), width=k)
+        draw.rounded_rectangle((x0 + 7 * k, y0 + 7 * k, x1 - 7 * k, y1 - 7 * k), 6 * k, outline=(58, 92, 245, 140), width=k)
+        cy = (y0 + y1) / 2
+        draw.polygon(_star_points(cx, cy, 18 * k, 5 * k, 4), fill=(140, 165, 255, 255))
+        draw.polygon(_star_points(cx, cy, 7 * k, 2.5 * k, 4), fill=(255, 255, 255, 235))
+    else:
+        draw.rounded_rectangle((x0, y0, x1, y1), 9 * k, outline=_mix(rgb, (0, 0, 0), 0.2) + (255,), width=2 * k)
+        picture = _fit_image(image, 58 * k)
+        if picture is not None:
+            big_img.alpha_composite(picture, (int(cx - 29 * k), y0 + 8 * k))
+        elif big:
+            layer = Image.new("RGBA", big_img.size, (0, 0, 0, 0))
+            font = _font((26 if len(big) <= 3 else 19 if len(big) <= 5 else 14) * k)
+            _text_center(ImageDraw.Draw(layer), cx, y0 + 20 * k, big, font, rgb + (255,))
+            big_img.alpha_composite(layer.filter(ImageFilter.GaussianBlur(4 * k)))
+            big_img.alpha_composite(layer)
+        else:
+            gy = y0 + 36 * k
+            draw.polygon([(cx, gy - 22 * k), (cx + 18 * k, gy), (cx, gy + 22 * k), (cx - 18 * k, gy)], fill=rgb + (255,))
+            draw.polygon([(cx, gy - 22 * k), (cx + 18 * k, gy), (cx, gy - 3 * k), (cx - 18 * k, gy)], fill=_mix(rgb, (255, 255, 255), 0.45) + (255,))
+        name_font = _font(10 * k)
+        lines = _wrap(draw, name, name_font, (w - 10) * k, 2)
+        y = y0 + 70 * k
+        for line in lines:
+            _text_center(draw, cx, y, line, name_font, (255, 255, 255, 255))
+            y += 13 * k
+        _text_center(draw, cx, y1 - 18 * k, sub.upper(), _font(7 * k), rgb + (255,))
+        total = stars * 9 - 2
+        for i in range(min(stars, 6)):
+            sx = cx - total * k / 2 + i * 9 * k + 3.5 * k
+            draw.polygon(_star_points(sx, y1 - 26 * k, 3.6 * k, 1.5 * k), fill=rgb + (255,))
+    return big_img.resize((w + pad * 2, h + pad * 2), Image.Resampling.LANCZOS)
+
+
+# ---------------------------------------------------------------------------
+# Naipes del blackjack (los palos se dibujan: Inter no tiene ♠♦♣)
+
+CARD_RED = (255, 86, 104)
+CARD_WHITE = (236, 240, 250)
+
+
+def _suit(draw: ImageDraw.ImageDraw, suit: str, cx: float, cy: float, s: float, fill) -> None:
+    if suit == "d":
+        draw.polygon([(cx, cy - s), (cx + s * 0.72, cy), (cx, cy + s), (cx - s * 0.72, cy)], fill=fill)
+        return
+    if suit == "h":
+        r = s * 0.52
+        draw.ellipse((cx - s + 0.02 * s, cy - s * 0.75, cx - s + 2 * r, cy - s * 0.75 + 2 * r), fill=fill)
+        draw.ellipse((cx + s - 2 * r, cy - s * 0.75, cx + s - 0.02 * s, cy - s * 0.75 + 2 * r), fill=fill)
+        draw.polygon([(cx - s * 0.97, cy - s * 0.1), (cx + s * 0.97, cy - s * 0.1), (cx, cy + s)], fill=fill)
+        return
+    if suit == "s":
+        r = s * 0.5
+        draw.polygon([(cx, cy - s), (cx + s * 0.95, cy + s * 0.15), (cx - s * 0.95, cy + s * 0.15)], fill=fill)
+        draw.ellipse((cx - s * 0.98, cy - s * 0.2, cx - s * 0.98 + 2 * r, cy - s * 0.2 + 2 * r), fill=fill)
+        draw.ellipse((cx + s * 0.98 - 2 * r, cy - s * 0.2, cx + s * 0.98, cy - s * 0.2 + 2 * r), fill=fill)
+        draw.polygon([(cx, cy + s * 0.2), (cx + s * 0.35, cy + s), (cx - s * 0.35, cy + s)], fill=fill)
+        return
+    r = s * 0.42
+    for dx, dy in ((0, -0.5), (-0.5, 0.15), (0.5, 0.15)):
+        x, y = cx + dx * s, cy + dy * s
+        draw.ellipse((x - r, y - r, x + r, y + r), fill=fill)
+    draw.polygon([(cx, cy), (cx + s * 0.35, cy + s), (cx - s * 0.35, cy + s)], fill=fill)
+
+
+@lru_cache(maxsize=256)
+def playing_card(card: str, w: int, h: int, accent: tuple[int, int, int] | None = None, glow: bool = False) -> Image.Image:
+    """Naipe RGBA con 14 px de margen para el halo. `card` es «10h», «As»… o «?» (reverso)."""
+    k, pad = 3, 14
+    big = Image.new("RGBA", ((w + pad * 2) * k, (h + pad * 2) * k), (0, 0, 0, 0))
+    d = ImageDraw.Draw(big)
+    x0, y0, x1, y1 = pad * k, pad * k, (pad + w) * k - 1, (pad + h) * k - 1
+    hidden = card == "?"
+    rank, suit = ("", "") if hidden else (card[:-1], card[-1])
+    color = CARD_RED if suit in ("h", "d") else CARD_WHITE
+    edge = accent or (_mix((40, 42, 52), (58, 92, 245), 0.5) if hidden else _mix((40, 42, 52), color, 0.25))
+    if glow:
+        halo = Image.new("L", big.size, 0)
+        ImageDraw.Draw(halo).rounded_rectangle((x0, y0, x1, y1), 9 * k, fill=200)
+        big.paste(Image.new("RGBA", big.size, edge + (255,)), (0, 0), halo.filter(ImageFilter.GaussianBlur(8 * k)))
+    body = Image.new("RGB", (x1 - x0 + 1, y1 - y0 + 1), (16, 17, 21))
+    bd = ImageDraw.Draw(body)
+    for yy in range(body.height):
+        t = yy / body.height
+        bd.line((0, yy, body.width, yy), fill=_mix(_mix((26, 27, 33), (14, 15, 19), t), edge, max(0.0, (t - 0.55) / 0.45) * 0.22))
+    mask = Image.new("L", body.size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, body.width - 1, body.height - 1), 8 * k, fill=255)
+    big.paste(body, (x0, y0), mask)
+    d.rounded_rectangle((x0, y0, x1, y1), 8 * k, outline=edge + (255,), width=2 * k if accent else k)
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    if hidden:
+        d.rounded_rectangle((x0 + 6 * k, y0 + 6 * k, x1 - 6 * k, y1 - 6 * k), 5 * k, outline=(58, 92, 245, 200), width=k)
+        d.polygon(_star_points(cx, cy, w * 0.26 * k, w * 0.07 * k, 4), fill=(120, 150, 255, 255))
+        d.polygon(_star_points(cx, cy, w * 0.1 * k, w * 0.035 * k, 4), fill=(255, 255, 255, 230))
+        for i in range(10):
+            rx = x0 + (8 + (i * 37) % max(1, w - 16)) * k
+            ry = y0 + (10 + (i * 53) % max(1, h - 20)) * k
+            d.ellipse((rx, ry, rx + 1.6 * k, ry + 1.6 * k), fill=(200, 210, 255, 160))
+    else:
+        scale_k = w / 58
+        f = _font(int((18 if len(rank) < 2 else 15) * scale_k * k))
+        d.text((x0 + 7 * scale_k * k, y0 + 5 * scale_k * k), rank, font=f, fill=color + (255,))
+        _suit(d, suit, x0 + 13 * scale_k * k, y0 + 34 * scale_k * k, 5 * scale_k * k, color + (255,))
+        layer = Image.new("RGBA", big.size, (0, 0, 0, 0))
+        _suit(ImageDraw.Draw(layer), suit, cx + 6 * scale_k * k, cy + 8 * scale_k * k, 15 * scale_k * k, color + (255,))
+        big.alpha_composite(layer.filter(ImageFilter.GaussianBlur(6 * k)))
+        big.alpha_composite(layer)
+    return big.resize((w + pad * 2, h + pad * 2), Image.Resampling.LANCZOS)
 
 
 # ---------------------------------------------------------------------------

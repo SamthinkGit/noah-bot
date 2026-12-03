@@ -42,6 +42,7 @@ from noah_bot.modules.gachapon import (
     rarity_level,
     roulette_label,
     roulette_name,
+    roulette_value,
 )
 
 W, H = art.W, art.H
@@ -360,21 +361,39 @@ REEL_SPIN_MS = 6800
 REEL_RESULT_MS = 1750
 
 
-def _reel_keys(cfg: dict[str, Any], reward: dict[str, Any], rng: random.Random):
-    """Casillas de la cinta. A veces pone un premio raro justo al lado del que sale
-    (casi te toca) y otro un poco antes, para que se vea pasar."""
-    count, target = 56, 46
+def _reel_keys(cfg: dict[str, Any], reward: dict[str, Any], rng: random.Random,
+               boost: dict[str, Any] | None = None, shift: int = 0):
+    """Casillas de la cinta y dónde para. Para en cualquier punto de la casilla (no
+    siempre en el borde) y solo a veces deja un premio raro al lado. Con boost, para en
+    la casilla del Boost y el premio está `shift` casillas más allá."""
+    count = 52 + rng.randrange(10)
+    target = count - 10 + rng.randrange(3)
     keys = [art._visual_pick(cfg, rng) for _ in range(count)]
-    keys[target] = reward
-    others = [r for r in cfg["roulette"] if r["id"] != reward["id"]]
+    # El boost solo se ve cuando toca de verdad (si no, parece que hay boosts por todas partes).
+    for i, key in enumerate(keys):
+        while key["kind"] == "boost" and any(r["kind"] != "boost" for r in cfg["roulette"]):
+            key = keys[i] = art._visual_pick(cfg, rng)
+    land = target + shift if boost else target
+    if boost:
+        keys[target] = boost
+        # Entre el boost y el premio, casillas normales (sin otro boost).
+        for i in range(target + 1, land):
+            while keys[i]["kind"] == "boost":
+                keys[i] = art._visual_pick(cfg, rng)
+    keys[land] = reward
+    others = [r for r in cfg["roulette"] if r["id"] != reward["id"] and r["kind"] != "boost"]
     rare = sorted(others, key=lambda r: (-rarity_level(cfg, r["rarity"]), float(r["weight"])))[:2]
     side = 0
-    if rare and not is_rare(cfg, reward["rarity"]) and rng.random() < 0.72:
+    if not boost and rare and not is_rare(cfg, reward["rarity"]) and rng.random() < 0.18:
         side = rng.choice((-1, 1))
         keys[target + side] = rng.choice(rare)
-    if rare and rng.random() < 0.6:
-        keys[target - 3 - rng.randrange(3)] = rare[0]
-    jitter = side * (TW / 2 - 3 - rng.random() * 5) if side else (rng.random() - 0.5) * (TW - 26)
+    if rare and rng.random() < 0.5:
+        keys[target - 3 - rng.randrange(4)] = rare[0]
+    # Dónde para dentro de la casilla: en cualquier sitio, un poco hacia el lado del casi.
+    if side:
+        jitter = side * rng.uniform(TW * 0.12, TW / 2 - 5)
+    else:
+        jitter = rng.uniform(-(TW / 2 - 6), TW / 2 - 6)
     final_x = target * STEP + TW / 2 + jitter - W / 2
     return keys, target, side, final_x
 
@@ -418,17 +437,29 @@ def _reel_marker(light: Light, k: float) -> None:
         light.draw.polygon([(W / 2 - 6, y - 3 * d), (W / 2 + 6, y - 3 * d), (W / 2, y + 6 * d)], fill=scale(RIBBON, 1.2))
 
 
-def _reel_result(cfg: dict[str, Any], reward: dict[str, Any]) -> tuple[str, str]:
+def _reel_result(cfg: dict[str, Any], reward: dict[str, Any], mult: int = 1) -> tuple[str, str]:
     rar_name = rarity(cfg, reward["rarity"])["name"]
+    tail = f" · ×{mult}" if mult > 1 else ""
     if reward["kind"] == "item":
         return str(reward.get("name", "Premio"))[:28], rar_name
-    big = f"+{roulette_label(cfg, reward)}" if reward["kind"] == "coins" else roulette_label(cfg, reward)
-    return big, f"{roulette_name(cfg, reward)} · {rar_name}"
+    if reward["kind"] == "coins":
+        big = f"+{roulette_value(cfg, reward) * mult}"
+    elif reward["kind"] in ("spins", "gacha", "pity", "recharge") and mult > 1:
+        big = f"+{int(reward.get('n', 1)) * mult}"
+    else:
+        big = roulette_label(cfg, reward)
+    return big, f"{roulette_name(cfg, reward)} · {rar_name}{tail}"
 
 
-def render_roulette(cfg: dict[str, Any], reward: dict[str, Any], seed: int | None = None) -> Animation:
+BOOST_RGB = (92, 200, 255)
+
+
+def render_roulette(cfg: dict[str, Any], reward: dict[str, Any], seed: int | None = None, *,
+                    boost: dict[str, Any] | None = None, shift: int = 0, mult: int = 1) -> Animation:
     rng = random.Random(seed)
-    keys, target, side, final_x = _reel_keys(cfg, reward, rng)
+    keys, target, side, final_x = _reel_keys(cfg, reward, rng, boost, shift)
+    land = target + shift if boost else target
+    spin_ms = REEL_SPIN_MS + rng.randrange(-900, 700, FRAME_MS)
     rgb = hex_to_rgb(rarity(cfg, reward["rarity"])["color"])
     film = _Film()
     ambient = drifting(rng, 10)
@@ -437,10 +468,11 @@ def render_roulette(cfg: dict[str, Any], reward: dict[str, Any], seed: int | Non
     last_cell = None
     tick = 0.0
     dt = FRAME_MS / 1000
-    for now in range(0, REEL_SPIN_MS + 1, FRAME_MS):
-        u = now / REEL_SPIN_MS
-        x = final_x * (1 - (1 - u) ** 4)
-        speed = final_x * 4 * (1 - u) ** 3 / REEL_SPIN_MS * 1000
+    power = rng.uniform(3.4, 4.6)  # unas cintas frenan antes y otras apuran más
+    for now in range(0, spin_ms + 1, FRAME_MS):
+        u = now / spin_ms
+        x = final_x * (1 - (1 - u) ** power)
+        speed = final_x * power * (1 - u) ** (power - 1) / spin_ms * 1000
         slow = max(0.0, min(1.0, (u - 0.55) / 0.45))  # 0 rápido → 1 parado
         cell = int((x + W / 2) // STEP)
         if last_cell is not None and cell != last_cell:
@@ -450,14 +482,14 @@ def render_roulette(cfg: dict[str, Any], reward: dict[str, Any], seed: int | Non
                 sparks.append(Shard(W / 2, y, rng.uniform(-70, 70), rng.uniform(-60, 60), rng.uniform(1.6, 3), rng.random() * 6,
                                     rng.uniform(-8, 8), rng.choice(SHARD_COLORS), 1.0, 2.2, 0.2))
         last_cell = cell
-        if u > 0.78 and rng.random() < 0.8:
+        if u > 0.78 and rng.random() < 0.8 and not boost:
             a = rng.random() * math.tau
             r = rng.uniform(140, 220)
             sx, sy = W / 2 + math.cos(a) * r, REEL_CY + math.sin(a) * r * 0.6
             gather.append(Shard(sx, sy, (W / 2 - sx) * 1.1, (REEL_CY - sy) * 1.1, rng.uniform(1.6, 3.2), rng.random() * 6,
                                 rng.uniform(-6, 6), rng.choice(SHARD_COLORS), 1.0, 0.9, 1.0))
         # El halo y la cámara cambian despacio: van a la mitad de fotogramas (el GIF pesa menos).
-        hu = (now - now % (2 * FRAME_MS)) / REEL_SPIN_MS
+        hu = (now - now % (2 * FRAME_MS)) / spin_ms
         held_slow = max(0.0, min(1.0, (hu - 0.55) / 0.45))
         bg = background(now, halo=(W / 2, REEL_CY - 30, 150 + 40 * held_slow, 0.14 + 0.38 * held_slow * held_slow))
         bg = under(bg, _reel_tiles(cfg, keys, x, speed=speed, spot=slow))
@@ -470,13 +502,52 @@ def render_roulette(cfg: dict[str, Any], reward: dict[str, Any], seed: int | Non
         zoom = 1 + 0.07 * ease_out(max(0.0, (hu - 0.7) / 0.3), 2)
         film.add(compose(bg, light, zoom=zoom, focus=(W / 2, REEL_CY)))
 
-    big, small = _reel_result(cfg, reward)
-    pop = burst(rng, W / 2, REEL_CY, 70 if is_rare(cfg, reward["rarity"]) else 40, 320, colors=(rgb, rgb, *SHARD_COLORS), gravity=60)
+    end_x = final_x
+    elapsed = spin_ms
+    if boost:
+        # Para en el Boost: destello azul, «BOOST» y la cinta pega un empujón.
+        b_rgb = BOOST_RGB
+        pop = burst(rng, W / 2, REEL_CY, 46, 300, colors=(b_rgb, b_rgb, *SHARD_COLORS), gravity=40)
+        flash = 0.45
+        for t in range(FRAME_MS, 700 + 1, FRAME_MS):
+            bg = background(elapsed + t, halo=(W / 2, REEL_CY - 30, 190, 0.5))
+            bg = under(bg, _reel_tiles(cfg, keys, final_x, win=target, win_scale=1 + 0.12 * back(t / 300)))
+            light = Light()
+            drift(ambient, light, dt, 0.55)
+            fly(pop, light, dt)
+            frame = compose(bg, light, flash=flash, flash_rgb=b_rgb, zoom=1.07, focus=(W / 2, REEL_CY))
+            art._pill(frame, b_rgb, "BOOST", f"+{shift} {'casilla' if shift == 1 else 'casillas'}", min(1.0, t / 200))
+            flash *= 0.6
+            film.add(_shake(frame, rng, 5 * max(0.0, 1 - t / 400)))
+        elapsed += 700
+        end_x = final_x + shift * STEP + rng.uniform(-(TW / 2 - 8), TW / 2 - 8) - (final_x - (target * STEP + TW / 2 - W / 2))
+        push_ms = 650 + shift * 250
+        trail: list[Shard] = []
+        for t in range(FRAME_MS, push_ms + 1, FRAME_MS):
+            q = t / push_ms
+            x = final_x + (end_x - final_x) * back(q) if q < 1 else end_x
+            speed = (end_x - final_x) / push_ms * 1000 * 2 * (1 - q)
+            if rng.random() < 0.9:
+                trail.append(Shard(W / 2 + rng.uniform(-40, 40), REEL_CY + rng.uniform(-50, 50), -260, 0, rng.uniform(1.5, 3), 0, 0,
+                                   b_rgb, 1.0, 2.5, 0.5))
+            bg = background(elapsed + t, halo=(W / 2, REEL_CY - 30, 190, 0.4))
+            bg = under(bg, _reel_tiles(cfg, keys, x, speed=abs(speed), spot=1.0))
+            light = Light()
+            _reel_marker(light, 1.0 - q)
+            drift(ambient, light, dt, 0.55)
+            fly(trail, light, dt)
+            film.add(compose(bg, light, zoom=1.07, focus=(W / 2, REEL_CY)))
+        elapsed += push_ms
+
+    big, small = _reel_result(cfg, reward, mult)
+    if boost:
+        small = f"{small} · boost +{shift}"
+    pop = burst(rng, W / 2, REEL_CY, 70 if is_rare(cfg, reward["rarity"]) or mult > 1 else 40, 320, colors=(rgb, rgb, *SHARD_COLORS), gravity=60)
     flash = 0.55
     for t in range(FRAME_MS, REEL_RESULT_MS + 1, FRAME_MS):
         held_t = t - t % (2 * FRAME_MS)
-        bg = background(REEL_SPIN_MS + t, halo=(W / 2, REEL_CY - 30, 190, 0.52 - 0.2 * min(1.0, held_t / 900)))
-        bg = under(bg, _reel_tiles(cfg, keys, final_x, win=target, near=target + side if side else None,
+        bg = background(elapsed + t, halo=(W / 2, REEL_CY - 30, 190, 0.52 - 0.2 * min(1.0, held_t / 900)))
+        bg = under(bg, _reel_tiles(cfg, keys, end_x, win=land, near=target + side if side else None,
                                    win_scale=1 + 0.1 * back(t / 420), near_k=max(0.0, 1 - t / 500)))
         light = Light()
         drift(ambient, light, dt, 0.55)
@@ -485,7 +556,7 @@ def render_roulette(cfg: dict[str, Any], reward: dict[str, Any], seed: int | Non
         art._pill(frame, rgb, big, small, max(0.0, (t - 300) / 360))
         flash *= 0.55
         film.add(frame)
-    return film.finish([hex_to_rgb(level["color"]) for level in levels(cfg)])
+    return film.finish([hex_to_rgb(level["color"]) for level in levels(cfg)] + [BOOST_RGB])
 
 
 def render_roulette_still(cfg: dict[str, Any]) -> bytes:
@@ -540,7 +611,7 @@ def render_star(cfg: dict[str, Any], result: dict[str, Any], seed: int | None = 
     colors = [hex_to_rgb(level["color"]) for level in levels(cfg)]
     target, top, t_comet, t_arrive, ups, fizz, t_burst, t_reveal, t_end = _star_timeline(cfg, result, rng)
     rar = rarity(cfg, result["rarity"])
-    card = art._card(colors[target], result["name"], rar["name"], int(rar["stars"]), top)
+    card = art._card(colors[target], result["name"], rar["name"], int(rar["stars"]), top, result.get("image"))
     film = _Film()
     ambient = drifting(rng, 12)
     orbit: list[list[float]] = []  # ángulo, radio, velocidad, nivel
@@ -779,22 +850,55 @@ def _pocket_mask(angle: float, r_out: float, r_in: float) -> Image.Image:
     return mask
 
 
-def _ball_at(u: float, index: int, start: float, wheel_turns: float, ball_turns: float) -> tuple[float, float, float, float]:
+def _bounces(rng: random.Random) -> tuple[tuple[float, float, float], ...]:
+    """Rebotes de la bola al caer: (salto en casillas, altura en px, duración relativa).
+    Saltos grandes al principio que se van apagando, a un lado o a otro."""
+    out = []
+    amp = rng.uniform(2.6, 4.2)
+    height = rng.uniform(13, 18)
+    n = rng.randint(6, 9)
+    for i in range(n):
+        sign = 1 if i == 0 else rng.choice((-1, 1, 1))
+        out.append((sign * amp * rng.uniform(0.6, 1.0), height * rng.uniform(0.75, 1.0), 1.0 - i * 0.07))
+        amp *= rng.uniform(0.5, 0.72)
+        height *= rng.uniform(0.55, 0.75)
+    return tuple(out)
+
+
+BOUNCE_START, BOUNCE_END = 0.5, 0.95
+
+
+def _ball_at(u: float, index: int, start: float, wheel_turns: float, ball_turns: float,
+             bounces: tuple[tuple[float, float, float], ...] = ()) -> tuple[float, float, float, float]:
     """Rueda y bola en el instante `u` (0→1): la rueda gira a un lado y la bola al otro;
-    al final la bola cae al anillo, rebota entre casillas vecinas y se queda en la suya."""
-    settle = 0.86
+    al final la bola cae al anillo, rebota varias veces entre casillas (saltos que se van
+    apagando) y se queda en la suya."""
     wheel_deg = start - wheel_turns * 360 * (1 - (1 - u) ** 2)
-    k = min(1.0, u / settle)
+    k = min(1.0, u / 0.62)
     rel = ball_turns * 360 * (1 - k) ** 2.6
-    drop = max(0.0, min(1.0, (u - 0.6) / 0.28))
+    p = max(0.0, min(1.0, (u - BOUNCE_START) / (BOUNCE_END - BOUNCE_START)))
+    drop = min(1.0, p / 0.12)
     radius = TRACK_R + (REST_R - TRACK_R) * (drop * drop * (3 - 2 * drop))
-    if 0 < drop < 1:
-        radius += 7 * abs(math.sin(drop * math.pi * 3.5)) * (1 - drop)
-        rel += CASINO_STEP * 1.6 * math.sin(drop * math.pi * 4.5) * (1 - drop) ** 1.4
+    if bounces and p > 0:
+        total_jump = sum(j for j, _h, _d in bounces) * CASINO_STEP
+        durations = [d for _j, _h, d in bounces]
+        span = sum(durations)
+        cum, t0 = 0.0, 0.0
+        q = p * span
+        for jump, hop, dur in bounces:
+            if q <= t0 + dur:
+                f = (q - t0) / dur
+                cum += jump * CASINO_STEP * (f * f * (3 - 2 * f))
+                radius += hop * math.sin(math.pi * f) * (1 - p * 0.3)
+                break
+            cum += jump * CASINO_STEP
+            t0 += dur
+        entry = min(1.0, p / 0.08)
+        rel += (cum - total_jump) * entry
     return wheel_deg, _pocket_angle(index) + wheel_deg + rel, radius, drop
 
 
-def _ball_trail(u: float, motion: tuple[int, float, float, float], max_deg: float = 70.0) -> list[tuple[float, float]]:
+def _ball_trail(u: float, motion: tuple[Any, ...], max_deg: float = 70.0) -> list[tuple[float, float]]:
     """Estela que sigue la curva de la bola hacia atrás en el tiempo (como mucho `max_deg`)."""
     _, b0, _, _ = _ball_at(u, *motion)
     points = []
@@ -819,7 +923,7 @@ def _wheel_layer(wheel_deg: float) -> Image.Image:
 def render_casino(number: int, seed: int | None = None) -> Animation:
     rng = random.Random(seed)
     index = CASINO_WHEEL.index(number)
-    motion = (index, rng.random() * 360, 1.1 + rng.random() * 0.3, 6 + rng.random() * 1.5)
+    motion = (index, rng.random() * 360, 1.1 + rng.random() * 0.3, 6 + rng.random() * 1.5, _bounces(rng))
     color = casino_color(number)
     glow = POCKET_GLOW[color]
     film = _Film()
@@ -960,12 +1064,12 @@ def _coin_shadow(bg: np.ndarray, width: float, k: float) -> np.ndarray:
     return bg * (1 - np.asarray(shadow, dtype=np.float32)[:, :, None] / 255 * 0.8)
 
 
-def render_coin(won: bool, low_label: str, seed: int | None = None) -> Animation:
+def render_coin(won: bool, low_label: str, seed: int | None = None, high_label: str = "×10") -> Animation:
     """Sale de la repisa girando, se queda casi quieta en lo alto (cámara lenta, el halo se
     carga y los cristales giran alrededor) y cae de golpe. Si gana, estalla en cristales;
     si pierde, sale una bocanada de niebla y la luz se apaga."""
     rng = random.Random(seed)
-    front, back_face = _coin_face("×2", True), _coin_face(low_label, False)
+    front, back_face = _coin_face(high_label, True), _coin_face(low_label, False)
     film = _Film()
     ambient = drifting(rng, 10)
     orbit = [[rng.random() * math.tau, rng.uniform(70, 95), rng.uniform(0.8, 1.6), rng.choice(SHARD_COLORS)] for _ in range(14)]
@@ -1049,3 +1153,313 @@ def render_coin(won: bool, low_label: str, seed: int | None = None) -> Animation
                         focus=(W / 2, y))
         film.add(frame)
     return film.finish()
+
+
+# ---------------------------------------------------------------------------
+# Tirada ×5: varias cartas boca abajo que se giran una a una
+
+
+MULTI_SLOT = 92  # separación entre cartas
+
+
+def render_multi(cards: list[dict[str, Any]], seed: int | None = None) -> Animation:
+    """`cards`: [{"rgb", "big", "name", "sub", "stars", "top", "image"}]. Entran boca abajo,
+    se giran de una en una (la mejor, la última y con más ceremonia) y la mejor brilla."""
+    rng = random.Random(seed)
+    n = len(cards)
+    best = max(range(n), key=lambda i: (cards[i].get("level", 0), cards[i].get("top", False)))
+    order = [i for i in range(n) if i != best] + [best]
+    backs = art.mini_card((0, 0, 0), "", "", "", 0, False, None, True)
+    faces = [art.mini_card(c["rgb"], c.get("big", ""), c["name"], c["sub"], c.get("stars", 0), c.get("top", False), c.get("image")) for c in cards]
+    x0 = W / 2 - (n - 1) * MULTI_SLOT / 2
+    cy = H / 2 - 6
+    t_in, gap = 520, 430
+    flips = {idx: t_in + 150 + k * gap + (260 if k == n - 1 and n > 1 else 0) for k, idx in enumerate(order)}
+    t_end = max(flips.values()) + 1200
+    film = _Film()
+    ambient = drifting(rng, 10)
+    pops: list[Shard] = []
+    flash, flash_rgb = 0.0, MOON
+    done: set[int] = set()
+    dt = FRAME_MS / 1000
+    for now in range(0, t_end + 1, FRAME_MS):
+        bg = background(now, halo=(W / 2, cy, 210, 0.22))
+        light = Light()
+        drift(ambient, light, dt, 0.5)
+        layers = []
+        for i in range(n):
+            # Entrada: caen desde arriba una detrás de otra.
+            appear = (now - i * 70) / t_in
+            if appear <= 0:
+                continue
+            y = cy - (1 - back(min(1.0, appear))) * 60
+            flip_at = flips[i]
+            if now < flip_at:
+                piece, sx = backs, 1.0
+                if flip_at - now < 200:  # tiembla antes de girarse
+                    sx = 1.0
+                    y += math.sin(now / 25) * 1.5
+            else:
+                f = (now - flip_at) / 220
+                if f < 0.5:
+                    piece, sx = backs, max(0.05, 1 - f * 2)
+                else:
+                    piece, sx = faces[i], max(0.05, min(1.0, (f - 0.5) * 2))
+                if f >= 0.5 and i not in done:
+                    done.add(i)
+                    c = cards[i]
+                    pops += burst(rng, x0 + i * MULTI_SLOT, cy, 50 if i == best else 18, 300 if i == best else 160,
+                                  colors=(c["rgb"], c["rgb"], *SHARD_COLORS), gravity=50)
+                    if i == best:
+                        flash, flash_rgb = 0.45, c["rgb"]
+            scale_k = 1.0
+            if i == best and i in done:
+                scale_k = 1 + 0.12 * back(min(1.0, (now - flips[i]) / 420))
+            w = max(2, int(piece.width * sx * scale_k))
+            h = int(piece.height * scale_k)
+            img = piece.resize((w, h), Image.Resampling.BILINEAR)
+            if i in done and i != best and now > flips[best] + 200:
+                img.putalpha(img.getchannel("A").point(lambda v: int(v * 0.6)))
+            layers.append((img, (int(x0 + i * MULTI_SLOT - w / 2), int(y - h / 2))))
+            if i == best and i in done:
+                add_glow(bg, x0 + i * MULTI_SLOT, cy, 90, cards[i]["rgb"], 0.35)
+        fly(pops, light, dt)
+        frame = compose(bg, light, flash=flash, flash_rgb=flash_rgb, layers=layers)
+        flash = max(0.0, flash - dt * 2)
+        film.add(frame)
+    return film.finish([c["rgb"] for c in cards])
+
+
+# ---------------------------------------------------------------------------
+# Blackjack: «Foco» mientras juegas y «Duelo» cuando entra el crupier
+
+
+BJ_GOLD = (245, 196, 81)
+BJ_RED = (255, 86, 104)
+BJ_BLUE = (78, 161, 255)
+BJ_WHITE = (236, 240, 250)
+
+
+def _bj_label(frame: Image.Image, x: float, y: float, text: str, size: int, rgb, alpha: int = 230, glow: bool = False) -> None:
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    art._text_center(ImageDraw.Draw(layer), x, y, text, art._font(size), tuple(rgb) + (alpha,))
+    if glow:
+        blurred = layer.filter(ImageFilter.GaussianBlur(7))
+        frame.paste(blurred, (0, 0), blurred)
+    frame.paste(layer, (0, 0), layer)
+
+
+def _bj_chip(frame: Image.Image, x: float, y: float, text: str, rgb) -> None:
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    f = art._font(13)
+    tw = d.textlength(text, font=f) + 18
+    d.rounded_rectangle((x - tw / 2, y, x + tw / 2, y + 22), 11, fill=(12, 13, 16, 230), outline=mix(rgb, (0, 0, 0), 0.3) + (255,), width=1)
+    art._text_center(d, x, y + 3, text, f, tuple(rgb) + (255,))
+    frame.paste(layer, (0, 0), layer)
+
+
+def _slide(card_img: Image.Image, x: float, y: float, q: float, angle: float = 0.0,
+           source: tuple[float, float] = (W + 40, -60)) -> tuple[Image.Image, tuple[int, int]]:
+    """Carta que llega desde `source` (el sabot, arriba a la derecha) hasta su sitio."""
+    e = ease_out(min(1.0, max(0.0, q)), 3)
+    sx, sy = source
+    cx, cy = sx + (x - sx) * e, sy + (y - sy) * e
+    img = card_img.rotate(angle + (1 - e) * 25, resample=Image.Resampling.BICUBIC, expand=True) if (angle or e < 1) else card_img
+    return img, (int(cx - img.width / 2), int(cy - img.height / 2))
+
+
+def _bj_total_text(cards: list[str]) -> str:
+    from noah_bot.modules import gachapon_blackjack as bjl
+
+    value, soft = bjl.total(cards)
+    if bjl.is_natural(cards):
+        return "BJ"
+    return f"{value - 10}/{value}" if soft and value <= 21 and value != 21 else str(value)
+
+
+def _focus_layers(player: list[str], dealer: list[str], hidden: bool, arrive: dict[int, float], dealer_arrive: dict[int, float],
+                  rgb) -> list[tuple[Image.Image, tuple[int, int]]]:
+    layers = []
+    n = len(player)
+    big = n <= 4
+    cw, ch = (70, 98) if big else (58, 82)
+    spread = 46 if big else 36
+    for i, card in enumerate(player):
+        x = W / 2 - 70 + (i - (n - 1) / 2) * spread
+        angle = (i - (n - 1) / 2) * -6
+        img = art.playing_card(card, cw, ch, None, False)
+        layers.append(_slide(img, x, H / 2 + 16, arrive.get(i, 1.0), angle))
+    for i, card in enumerate(dealer[:2]):
+        shown = "?" if hidden and i == 1 else card
+        img = art.playing_card(shown, 34, 48, None, False)
+        layers.append(_slide(img, W - 112 + i * 30 + 31, 34 + 38, dealer_arrive.get(i, 1.0)))
+    return layers
+
+
+def render_bj_focus(player: list[str], dealer: list[str], new_from: int, bet: int, seed: int | None = None) -> Animation:
+    """Tu turno: tu mano en grande, el total brillando y el crupier en pequeño. Las cartas
+    desde `new_from` entran deslizándose (0 al repartir: entran todas)."""
+    rng = random.Random(seed)
+    film = _Film()
+    ambient = drifting(rng, 8)
+    value_text = _bj_total_text(player)
+    rgb = BJ_BLUE
+    deal = new_from == 0
+    order = [("p", 0), ("d", 0), ("p", 1), ("d", 1)] if deal else [("p", i) for i in range(new_from, len(player))]
+    step = 240
+    t_end = len(order) * step + 380
+    dt = FRAME_MS / 1000
+    up = dealer[0][:-1]
+    dealer_text = f"CRUPIER {11 if up == 'A' else 10 if up in ('J', 'Q', 'K') else up}"
+    for now in range(0, t_end + 1, FRAME_MS):
+        arrive: dict[int, float] = {}
+        dealer_arrive: dict[int, float] = {}
+        for k, (who, i) in enumerate(order):
+            q = (now - k * step) / 420
+            (arrive if who == "p" else dealer_arrive)[i] = q
+        bg = background(now + 400, seed=7)
+        add_glow(bg, W / 2 - 40, H / 2 + 20, 150, rgb, 0.3)
+        light = Light()
+        drift(ambient, light, dt, 0.5)
+        layers = [(img, pos) for img, pos in _focus_layers(player, dealer, True, arrive, dealer_arrive, rgb)
+                  if True]
+        # Las cartas que aún no han salido no se dibujan.
+        visible = []
+        index = 0
+        for i in range(len(player)):
+            if arrive.get(i, 1.0) > 0:
+                visible.append(layers[index])
+            index += 1
+        for i in range(2):
+            if dealer_arrive.get(i, 1.0) > 0:
+                visible.append(layers[index])
+            index += 1
+        frame = compose(bg, light, layers=visible)
+        shown = all(v >= 1 for v in arrive.values()) if arrive else True
+        k = 1.0 if shown else 0.0
+        if now >= t_end - 380:
+            k = min(1.0, (now - (t_end - 380)) / 200)
+        if k > 0 or not deal:
+            _bj_label(frame, W - 88, 122, value_text, 54, rgb, int(255 * max(k, 0.0 if deal else 1.0)), glow=True)
+            _bj_label(frame, W - 88, 186, "TU MANO", 10, rgb, 230)
+        _bj_label(frame, W - 76, 102, dealer_text, 9, (180, 186, 200), 220)
+        _bj_chip(frame, 66, 46, f"{bet} ec", BJ_GOLD)
+        film.add(frame)
+    return film.finish((BJ_BLUE, BJ_GOLD, BJ_RED, BJ_WHITE))
+
+
+def _fan_pos(n: int, i: int, cx: float, cy: float, spread: float = 16) -> tuple[float, float, float]:
+    angle = (i - (n - 1) / 2) * -9
+    x = cx + (i - (n - 1) / 2) * spread * 2
+    y = cy + abs(i - (n - 1) / 2) * 5
+    return x, y, angle
+
+
+def render_bj_duel(player: list[str], dealer: list[str], result: str, big: str, small: str, seed: int | None = None) -> Animation:
+    """Entra el crupier: pantalla partida, su carta tapada se gira, pide las que le toquen
+    una a una y sale el resultado. `result` es el de `gachapon_blackjack`."""
+    from noah_bot.modules import gachapon_blackjack as bjl
+
+    rng = random.Random(seed)
+    film = _Film()
+    ambient = drifting(rng, 8)
+    win = result in ("win", "dealer_bust", "blackjack")
+    lose = result in ("lose", "bust")
+    rgb = BJ_GOLD if win else BJ_RED if lose else BJ_WHITE
+    dealer_rgb = BJ_RED if result == "dealer_bust" else None
+    mine_rgb = BJ_GOLD if win else (BJ_RED if result == "bust" else None)
+    dt = FRAME_MS / 1000
+    t_split = 380  # la cámara se abre a dos mitades
+    t_flip = t_split + 300
+    draws = len(dealer) - 2
+    t_draws = t_flip + 520
+    t_result = t_draws + draws * 560 + 260
+    t_end = t_result + 1100
+    pop: list[Shard] = []
+    flash = 0.0
+    burst_done = False
+    for now in range(0, t_end + 1, FRAME_MS):
+        split = ease_out(min(1.0, now / t_split), 2)
+        bg = background(now + 900, seed=5, halo=(W / 2, H / 2 - 12, 120, 0.4 * split))
+        light = Light()
+        drift(ambient, light, dt, 0.45)
+        wisp(light, [(W / 2, 40 + i * 1.6) for i in range(int(100 * split) + 1)], RIBBON, 0.35, 1)
+        layers = []
+        # Tu mano: de la izquierda-centro hacia la derecha.
+        n = len(player)
+        for i, card in enumerate(player):
+            x, y, angle = _fan_pos(n, i, W * (0.5 + 0.25 * split), H / 2 - 12)
+            done = now >= t_result
+            img = art.playing_card(card, 56, 80, mine_rgb if done else None, done and win)
+            img = img.rotate(angle, resample=Image.Resampling.BICUBIC, expand=True)
+            layers.append((img, (int(x - img.width / 2), int(y - img.height / 2))))
+        # El crupier: aparece a la izquierda.
+        visible = 2 + max(0, min(draws, int((now - t_draws) // 560) + 1)) if now >= t_draws else 2
+        dn = visible
+        for i in range(visible):
+            card = dealer[i]
+            if i == 1 and now < t_flip + 110:
+                f = (now - t_flip) / 220
+                shown = "?" if f < 0.5 else card
+            else:
+                shown = card
+            done = now >= t_result
+            img = art.playing_card(shown, 56, 80, dealer_rgb if done else None, False)
+            x, y, angle = _fan_pos(dn, i, W * (0.5 - 0.25 * split), H / 2 - 12)
+            if i == 1 and t_flip <= now < t_flip + 220:  # giro de la tapada
+                f = (now - t_flip) / 220
+                sx = max(0.06, abs(1 - f * 2))
+                img = img.resize((max(2, int(img.width * sx)), img.height), Image.Resampling.BILINEAR)
+            img = img.rotate(angle, resample=Image.Resampling.BICUBIC, expand=True)
+            if i >= 2:
+                q = (now - (t_draws + (i - 2) * 560)) / 420
+                img, pos = _slide(img, x, y, q, 0, (W * 0.1, -70))
+                layers.append((img, pos))
+            else:
+                layers.append((img, (int(x - img.width / 2), int(y - img.height / 2))))
+            if split < 0.05:
+                layers.pop()
+        if now >= t_result and not burst_done:
+            burst_done = True
+            if win:
+                pop = burst(rng, W * 0.75, H / 2 - 12, 70, 300, colors=(BJ_GOLD, BJ_GOLD, *SHARD_COLORS), gravity=50)
+                flash = 0.35
+        fly(pop, light, dt)
+        frame = compose(bg, light, layers=layers, flash=flash, flash_rgb=BJ_GOLD)
+        flash = max(0.0, flash - dt * 2)
+        if split > 0.5:
+            alpha = int(230 * min(1.0, (split - 0.5) * 2))
+            _bj_label(frame, W * 0.25, 36, "CRUPIER", 11, (180, 186, 200), alpha)
+            _bj_label(frame, W * 0.75, 36, "TÚ", 11, BJ_GOLD, alpha)
+            dealer_cards = dealer[:visible] if now >= t_flip + 110 else dealer[:1]
+            d_val = bjl.total(dealer_cards)[0]
+            d_text = f"{d_val} · se pasa" if d_val > 21 else (f"{d_val} + ?" if now < t_flip + 110 else str(d_val))
+            _bj_chip(frame, W * 0.25, 196, d_text, BJ_RED if d_val > 21 else BJ_WHITE)
+            m_val = bjl.total(player)[0]
+            _bj_chip(frame, W * 0.75, 196, f"{m_val} · te pasas" if m_val > 21 else _bj_total_text(player), BJ_RED if m_val > 21 else BJ_GOLD)
+        if now >= t_result:
+            art._pill(frame, rgb, big, small, min(1.0, (now - t_result) / 300))
+        star = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        ImageDraw.Draw(star).polygon(art._star_points(W / 2, H / 2 - 12, 22 * split, 6 * split, 4), fill=(236, 240, 250, int(255 * split)))
+        glow = star.filter(ImageFilter.GaussianBlur(8))
+        frame.paste(glow, (0, 0), glow)
+        frame.paste(star, (0, 0), star)
+        film.add(frame)
+    return film.finish((BJ_BLUE, BJ_GOLD, BJ_RED, BJ_WHITE))
+
+
+def render_bj_still(bet: int) -> bytes:
+    """Pantalla de espera del blackjack: dos cartas boca abajo y la apuesta."""
+    bg = background(0, seed=7)
+    add_glow(bg, W / 2, H / 2, 150, BJ_BLUE, 0.25)
+    light = Light()
+    drift(drifting(random.Random(2), 8), light, 0.0, 0.5)
+    layers = []
+    for i in range(2):
+        img = art.playing_card("?", 70, 98).rotate((i - 0.5) * -8, resample=Image.Resampling.BICUBIC, expand=True)
+        layers.append((img, (int(W / 2 + (i - 0.5) * 50 - img.width / 2), int(H / 2 - img.height / 2))))
+    frame = compose(bg, light, layers=layers)
+    _bj_chip(frame, 66, 46, f"{bet} ec", BJ_GOLD)
+    art._text_center(ImageDraw.Draw(frame), W / 2, H - BAR + 3, "Elige la apuesta y pulsa Repartir", art._font(12, bold=False), (176, 182, 200))
+    return art._png(frame)

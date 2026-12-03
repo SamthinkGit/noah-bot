@@ -5,7 +5,12 @@ Todo se guarda en `gachapon.json`, por servidor:
 - `config`: banner, rarezas, premios del gacha y de la ruleta, precios y probabilidades.
   Lo edita el admin desde el panel y cualquiera puede verlo con `.noah gachapon rules`.
 - `users`: ecos, minutos en VC, pity, tiradas compradas e inventario de cada persona.
-- `bets`: apuestas con su bote, estado y reportes.
+- `bets`: apuestas con su bote, estado y reportes (archivadas: ya no se abren nuevas, pero
+  las que quedaban se siguen pagando).
+- `obtained`: todo lo que ha salido en el servidor (cosméticos, etiquetas, objetos,
+  destacados…) con cuántas veces y a quién. Ver `GachaponStore.obtained`.
+- Objetos coleccionables con imagen (`config["objects"]`, ver `gachapon_objects`) y la
+  mano de blackjack en curso de cada persona (`user["bj"]`, ver `gachapon_blackjack`).
 - Recompensas (misiones) de cada persona: diarias de hoy (`daily`), rachas de la semana
   (`weekly`), escalones canjeados (`claimed`) y lo que miden las metas: máximo de ecos a
   la vez (`peak`), mayor apuesta al rojo (`max_red`) y apuestas abiertas que se pagaron con
@@ -28,6 +33,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from noah_bot.modules import gachapon_blackjack as bj
+from noah_bot.modules import gachapon_objects as gobj
 from noah_bot.modules import gachapon_rewards as rw
 
 try:
@@ -51,7 +58,14 @@ MAX_BANNERS = 12  # banners por servidor que se mantienen al día
 MAX_RARITIES = 8
 MAX_REWARDS = 25  # límite de opciones de un desplegable de Discord
 DEST_ID = "dest"
-CONFIG_VERSION = 5  # 5: las monedas pasan a llamarse ecos
+CONFIG_VERSION = 6  # 6: cinta nueva (boost, 10 o nada, recargas…), objetos y etiquetas
+MULTI_MAX = 5  # tiradas de golpe con «Tirar ×5»
+TICKET_MULT = 10  # el Boosted Ticket multiplica por esto lo que toque en la cinta
+RECHARGE_AMOUNT = 20  # ecos de una recarga de emergencia
+RECHARGE_BELOW = 10  # solo se puede usar con menos de esto
+MAX_GENERATED_TAGS = 400  # etiquetas generadas con gente y canales que se guardan por servidor
+TAG_SHARE = 0.4  # de los cosméticos comunes/raros/épicos, parte que son etiquetas generadas
+DEFAULT_OBJECT_SHARE = 0.33  # dentro de una rareza, parte de las tiradas que son objeto
 # Dentro de una rareza, parte de las tiradas que son cosmético (el resto, premio normal).
 # Con los pesos por defecto: común ≈ 1 de cada 5 tiradas, raro 1/20, épico 1/80,
 # legendario 1/400.
@@ -79,7 +93,7 @@ SLOTS = (
     ("color", "Color"),
     ("bg", "Fondo"),
     ("frame", "Marco"),
-    ("title", "Título"),
+    ("title", "Etiqueta"),
     ("fx", "Efecto"),
 )
 SLOT_NAMES = dict(SLOTS)
@@ -115,6 +129,33 @@ _DEFAULT_COSMETICS: tuple[tuple[str, str, str, str, str | None, bool], ...] = (
     ("ti-noct", "title", "Noctámbulo", "r", None, False),
     ("ti-ballena", "title", "Ballena", "e", None, False),
     ("ti-leyenda", "title", "Leyenda del VC", "l", None, False),
+    ("ti-gitgud", "title", "Git gud", "c", None, False),
+    ("ti-afk", "title", "AFK profesional", "c", None, False),
+    ("ti-manco", "title", "Manco certificado", "c", None, False),
+    ("ti-npc", "title", "NPC", "c", None, False),
+    ("ti-lag", "title", "Lag humano", "c", None, False),
+    ("ti-tryhard", "title", "Tryhard", "c", None, False),
+    ("ti-otaku", "title", "Otaku de manual", "c", None, False),
+    ("ti-sinvida", "title", "Sin vida social", "c", None, False),
+    ("ti-gachaaddict", "title", "Adicto al gacha", "c", None, False),
+    ("ti-sun", "title", "Praise the Sun", "r", None, False),
+    ("ti-jett", "title", "Main Jett", "r", None, False),
+    ("ti-waifu", "title", "Cazador de waifus", "r", None, False),
+    ("ti-rata", "title", "Rata de ranked", "r", None, False),
+    ("ti-smurf", "title", "Smurf", "r", None, False),
+    ("ti-carry", "title", "El carry", "r", None, False),
+    ("ti-speedrun", "title", "Speedrunner", "r", None, False),
+    ("ti-youdied", "title", "YOU DIED", "r", None, False),
+    ("ti-tahur", "title", "Tahúr", "r", None, False),
+    ("ti-ballenablanca", "title", "Ballena blanca", "e", None, False),
+    ("ti-unhinged", "title", "Desquiciado", "e", None, False),
+    ("ti-elegido", "title", "El elegido", "e", None, False),
+    ("ti-casa", "title", "La casa siempre gana", "e", None, False),
+    ("ti-letmesolo", "title", "Let me solo her", "e", None, False),
+    ("ti-sinsuerte", "title", "Gafe oficial", "e", None, False),
+    ("ti-hokage", "title", "Hokage del server", "l", None, False),
+    ("ti-dios", "title", "Dios del RNG", "l", None, False),
+    ("ti-sanador", "title", "Señor de la Ceniza", "l", None, False),
     ("fx-none", "fx", "Ninguno", "c", None, True),
     ("fx-brillo", "fx", "Brillo", "r", None, False),
     ("fx-chispas", "fx", "Chispas", "e", None, False),
@@ -128,7 +169,7 @@ def _default_cosmetics() -> list[dict[str, Any]]:
         {"id": cid, "slot": slot, "name": name, "rarity": rarity_id, "value": value, "default": default, "gacha": not default, "custom": False}
         for cid, slot, name, rarity_id, value, default in _DEFAULT_COSMETICS
     ]
-REWARD_KINDS = ("coins", "spins", "gacha", "don", "item")
+REWARD_KINDS = ("coins", "spins", "gacha", "don", "item", "pity", "recharge", "object", "ticket", "boost")
 OPEN_STATES = ("open", "review", "frozen")
 
 
@@ -150,6 +191,7 @@ def _default_config() -> dict[str, Any]:
         "spin_price": 3,
         "coins_per_hour": 10,
         "reports_to_freeze": 2,
+        "object_share": DEFAULT_OBJECT_SHARE,
         "season_start": None,  # «2026-12-14»: día en que empieza la nueva temporada (lo fija el admin)
         "next_id": 100,
         "version": CONFIG_VERSION,
@@ -170,22 +212,45 @@ def _default_config() -> dict[str, Any]:
         "roulette": _default_roulette(),
         "cosmetics": _default_cosmetics(),
         "cosmetic_share": DEFAULT_COSMETIC_SHARE,
+        "objects": gobj.default_objects(),
     }
 
 
 def _default_roulette() -> list[dict[str, Any]]:
-    """Ruleta a 3 ec: de media devuelve ~2,6 ec por tirada (un 86 %) y nunca da 0."""
+    """Cinta a 3 ec: de media devuelve ~2,7 ec por tirada (sin contar recargas ni objetos)
+    y nunca da 0. Hay de todo: ecos, tiradas, pity, recargas, objetos, el Boost (1 de cada
+    20: empuja la cinta 1 o 2 casillas) y el 10 o nada (Boosted Ticket)."""
     return [
-        {"id": 11, "kind": "coins", "mult": 0.34, "weight": 40, "rarity": "c"},  # 1 ec
-        {"id": 12, "kind": "coins", "mult": 0.67, "weight": 25, "rarity": "c"},  # 2 ec
-        {"id": 13, "kind": "coins", "mult": 1, "weight": 15, "rarity": "c"},  # 3 ec
-        {"id": 14, "kind": "coins", "mult": 2, "weight": 8, "rarity": "r"},  # 6 ec
-        {"id": 15, "kind": "coins", "mult": 4, "weight": 2.5, "rarity": "e"},  # 12 ec
-        {"id": 16, "kind": "coins", "mult": 10, "weight": 0.5, "rarity": "l"},  # 30 ec
-        {"id": 17, "kind": "don", "weight": 4, "rarity": "e"},
+        {"id": 11, "kind": "coins", "mult": 0.34, "weight": 30, "rarity": "c"},  # 1 ec
+        {"id": 12, "kind": "coins", "mult": 0.67, "weight": 19, "rarity": "c"},  # 2 ec
+        {"id": 13, "kind": "coins", "mult": 1, "weight": 9, "rarity": "c"},  # 3 ec
+        {"id": 20, "kind": "coins", "mult": 1.34, "weight": 5, "rarity": "c"},  # 4 ec
+        {"id": 14, "kind": "coins", "mult": 2, "weight": 4, "rarity": "r"},  # 6 ec
+        {"id": 21, "kind": "coins", "mult": 3, "weight": 2, "rarity": "r"},  # 9 ec
+        {"id": 15, "kind": "coins", "mult": 4, "weight": 1.5, "rarity": "e"},  # 12 ec
+        {"id": 16, "kind": "coins", "mult": 10, "weight": 0.4, "rarity": "l"},  # 30 ec
+        {"id": 22, "kind": "coins", "mult": 20, "weight": 0.1, "rarity": "l"},  # 60 ec
         {"id": 18, "kind": "spins", "n": 1, "weight": 4.5, "rarity": "r"},
+        {"id": 23, "kind": "spins", "n": 2, "weight": 1.2, "rarity": "r"},
+        {"id": 24, "kind": "spins", "n": 3, "weight": 0.4, "rarity": "e"},
         {"id": 19, "kind": "gacha", "n": 1, "weight": 0.5, "rarity": DEST_ID},
+        {"id": 25, "kind": "gacha", "n": 2, "weight": 0.12, "rarity": DEST_ID},
+        {"id": 26, "kind": "pity", "n": 3, "weight": 3, "rarity": "c"},
+        {"id": 27, "kind": "pity", "n": 10, "weight": 0.8, "rarity": "e"},
+        {"id": 28, "kind": "recharge", "n": 1, "weight": 1.6, "rarity": "r"},
+        {"id": 29, "kind": "object", "weight": 1.5, "rarity": "c"},
+        {"id": 30, "kind": "object", "weight": 0.6, "rarity": "r"},
+        {"id": 31, "kind": "object", "weight": 0.15, "rarity": "e"},
+        {"id": 17, "kind": "don", "weight": 3, "rarity": "e"},
+        {"id": 32, "kind": "ticket", "n": 1, "weight": 0.15, "rarity": "l"},
+        {"id": 33, "kind": "boost", "weight": 5, "rarity": "r"},
     ]
+
+
+# Cinta por defecto de la versión 5: si un servidor la sigue teniendo sin tocar, se cambia
+# por la nueva al cargar. Si la tocó, solo se le añaden los premios nuevos.
+_V5_ROULETTE_IDS = [11, 12, 13, 14, 15, 16, 17, 18, 19]
+_V6_NEW_KINDS = ("boost", "recharge", "ticket", "pity", "object")
 
 
 # Ruleta por defecto de la versión 1 (tirada a 10 ec): si un servidor la sigue teniendo
@@ -216,6 +281,19 @@ def _migrate_config(cfg: dict[str, Any]) -> bool:
         for row in [*cfg.get("gacha", []), *cfg.get("roulette", [])]:
             if "name" in row:
                 row["name"] = _to_ecos(str(row["name"]))
+    if version < 6:
+        if [r.get("id") for r in cfg.get("roulette", [])] == _V5_ROULETTE_IDS:
+            cfg["roulette"] = _default_roulette()
+        else:
+            have = {r["kind"] for r in cfg.get("roulette", [])}
+            used = {r["id"] for r in cfg.get("roulette", [])}
+            for row in _default_roulette():
+                if row["kind"] in _V6_NEW_KINDS and row["kind"] not in have and row["id"] not in used:
+                    cfg["roulette"].append(row)
+        known = {c["id"] for c in cfg.get("cosmetics", [])}
+        cfg.setdefault("cosmetics", []).extend(c for c in _default_cosmetics() if c["id"] not in known)
+        cfg.setdefault("objects", gobj.default_objects())
+        cfg.setdefault("object_share", DEFAULT_OBJECT_SHARE)
     cfg["version"] = CONFIG_VERSION
     return True
 
@@ -241,6 +319,11 @@ def _new_user() -> dict[str, Any]:
         "season": rw.new_season(),  # misión de nueva temporada
         "max_red": 0,  # mayor apuesta al rojo en una tirada de la ruleta
         "bets_hosted": 0,  # apuestas abiertas por esta persona que se pagaron con gente
+        "objects": [],  # ids de objetos coleccionables conseguidos
+        "x_tokens": 0,  # Boosted Tickets: la próxima tirada de cinta ×10
+        "recharges": 0,  # recargas de emergencia guardadas
+        "bj": None,  # mano de blackjack en curso
+        "bj_naturals": 0,  # blackjacks de salida conseguidos (meta «Natural»)
     }
 
 
@@ -336,10 +419,29 @@ def expected_hours(cfg: dict[str, Any]) -> float:
 
 
 def gacha_pool(cfg: dict[str, Any], rarity_id: str) -> list[dict[str, Any]]:
-    """Premios de una rareza: los del gacha y los cosméticos que el admin ha metido."""
+    """Premios de una rareza: los del gacha, los cosméticos y los objetos que salen."""
     prizes = [{"type": "prize", **g} for g in cfg["gacha"] if g["rarity"] == rarity_id]
     looks = [{"type": "cosmetic", **c} for c in cfg.get("cosmetics", []) if c.get("gacha") and not c.get("default") and c["rarity"] == rarity_id]
-    return prizes + looks
+    things = [{"type": "object", **o} for o in cfg.get("objects", []) if o.get("gacha") and o["rarity"] == rarity_id]
+    return prizes + looks + things
+
+
+def type_shares(cfg: dict[str, Any], rarity_id: str) -> dict[str, float]:
+    """Dentro de una rareza, parte de las tiradas que son cosmético, objeto o premio. Si
+    falta algún tipo, su parte se reparte entre los que hay."""
+    pool = gacha_pool(cfg, rarity_id)
+    have = {kind: any(p["type"] == kind for p in pool) for kind in ("cosmetic", "object", "prize")}
+    wanted = {
+        "cosmetic": max(0.0, min(1.0, float(cfg.get("cosmetic_share", DEFAULT_COSMETIC_SHARE)))),
+        "object": max(0.0, min(1.0, float(cfg.get("object_share", DEFAULT_OBJECT_SHARE)))),
+    }
+    wanted["prize"] = max(0.0, 1 - wanted["cosmetic"] - wanted["object"])
+    shares = {kind: (wanted[kind] if have[kind] else 0.0) for kind in wanted}
+    total = sum(shares.values())
+    if total <= 0:
+        present = [kind for kind in shares if have[kind]]
+        return {kind: (1 / len(present) if kind in present else 0.0) for kind in shares} if present else shares
+    return {kind: value / total for kind, value in shares.items()}
 
 
 def gacha_rarities(cfg: dict[str, Any]) -> list[dict[str, Any]]:
@@ -348,23 +450,14 @@ def gacha_rarities(cfg: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def cosmetic_share(cfg: dict[str, Any], rarity_id: str) -> float:
-    """Parte de las tiradas de una rareza que son cosmético. Si la rareza solo tiene
-    cosméticos (o solo premios), es 1 (o 0)."""
-    pool = gacha_pool(cfg, rarity_id)
-    looks = sum(1 for p in pool if p["type"] == "cosmetic")
-    if looks == 0:
-        return 0.0
-    if looks == len(pool):
-        return 1.0
-    return max(0.0, min(1.0, float(cfg.get("cosmetic_share", DEFAULT_COSMETIC_SHARE))))
+    """Parte de las tiradas de una rareza que son cosmético."""
+    return type_shares(cfg, rarity_id)["cosmetic"]
 
 
 def item_chance(cfg: dict[str, Any], rarity_id: str, kind: str) -> float:
-    """Probabilidad por tirada de sacar algo de esa rareza: `kind` «cosmetic» o «prize»
-    (la suma de todos los de ese tipo, no de uno en concreto)."""
-    share = cosmetic_share(cfg, rarity_id)
-    chance = gacha_rarity_chance(cfg, rarity_id)
-    return chance * (share if kind == "cosmetic" else 1 - share)
+    """Probabilidad por tirada de sacar algo de esa rareza: `kind` «cosmetic», «object» o
+    «prize» (la suma de todos los de ese tipo, no de uno en concreto)."""
+    return gacha_rarity_chance(cfg, rarity_id) * type_shares(cfg, rarity_id)[kind]
 
 
 def one_in(chance: float) -> str:
@@ -382,7 +475,7 @@ def cosmetic(cfg: dict[str, Any], cosmetic_id: str) -> dict[str, Any] | None:
 def cosmetic_title(item: dict[str, Any]) -> str:
     """«Marco Laurel», «Color Oro»… El título es el propio texto."""
     if item["slot"] == "title":
-        return f"Título «{item['name']}»"
+        return f"Etiqueta «{item['name']}»"
     return f"{SLOT_NAMES[item['slot']]} {item['name']}"
 
 
@@ -402,6 +495,32 @@ def find_cosmetics(cfg: dict[str, Any], query: str) -> list[dict[str, Any]]:
     if exact:
         return exact
     return [c for c in items if wanted in _plain(cosmetic_title(c))]
+
+
+def game_object(cfg: dict[str, Any], object_id: str) -> dict[str, Any] | None:
+    return next((o for o in cfg.get("objects", []) if o["id"] == object_id), None)
+
+
+def find_things(cfg: dict[str, Any], query: str) -> list[dict[str, Any]]:
+    """Cosméticos y objetos por nombre. Cada resultado lleva `thing` «cosmetic» u «object»."""
+    found = [{"thing": "cosmetic", **c} for c in find_cosmetics(cfg, query)]
+    wanted = _plain(query)
+    if wanted:
+        objects = cfg.get("objects", [])
+        exact = [o for o in objects if wanted in (_plain(o["name"]), o["id"], _plain(gobj.object_label(o)))]
+        loose = exact or [o for o in objects if wanted in _plain(gobj.object_label(o))]
+        found += [{"thing": "object", **o} for o in loose]
+    exact_any = [f for f in found if wanted in (_plain(f["name"]), f["id"])]
+    return exact_any or found
+
+
+def thing_title(item: dict[str, Any]) -> str:
+    return gobj.object_label(item) if item.get("thing") == "object" or "src" in item else cosmetic_title(item)
+
+
+def duplicate_object_coins(cfg: dict[str, Any], rarity_id: str) -> int:
+    values = gobj.DUPLICATE_OBJECT_COINS
+    return values[min(rarity_level(cfg, rarity_id), len(values) - 1)]
 
 
 def owned_cosmetics(cfg: dict[str, Any], user: dict[str, Any]) -> list[dict[str, Any]]:
@@ -458,10 +577,18 @@ def roulette_label(cfg: dict[str, Any], reward: dict[str, Any]) -> str:
     kind = reward["kind"]
     if kind == "coins":
         return str(roulette_value(cfg, reward))
-    if kind in ("spins", "gacha"):
+    if kind in ("spins", "gacha", "pity"):
         return f"+{reward['n']}"
     if kind == "don":
-        return "2×"
+        return "10×"
+    if kind == "boost":
+        return ">>"
+    if kind == "recharge":
+        return "SOS"
+    if kind == "ticket":
+        return "×10"
+    if kind == "object":
+        return "◆"
     return "?"
 
 
@@ -475,7 +602,17 @@ def roulette_caption(reward: dict[str, Any], value: int | None = None) -> str:
     if kind == "gacha":
         return "gacha"
     if kind == "don":
-        return "o mínimo"
+        return "o nada"
+    if kind == "pity":
+        return "pity"
+    if kind == "boost":
+        return "boost"
+    if kind == "recharge":
+        return "recarga"
+    if kind == "ticket":
+        return "ticket"
+    if kind == "object":
+        return "objeto"
     return str(reward.get("name", "premio"))[:12]
 
 
@@ -491,7 +628,18 @@ def roulette_name(cfg: dict[str, Any], reward: dict[str, Any]) -> str:
         n = reward["n"]
         return f"{n} {'tirada' if n == 1 else 'tiradas'} de gacha"
     if kind == "don":
-        return "Doble o nada"
+        return "10 o nada"
+    if kind == "pity":
+        return f"+{reward['n']} de pity"
+    if kind == "boost":
+        return "Boost"
+    if kind == "recharge":
+        n = int(reward.get("n", 1))
+        return "Recarga de emergencia" if n == 1 else f"{n} recargas de emergencia"
+    if kind == "ticket":
+        return "Boosted Ticket"
+    if kind == "object":
+        return f"Objeto {rarity(cfg, reward['rarity'])['name'].lower()}"
     return str(reward.get("name", "Premio"))
 
 
@@ -581,6 +729,10 @@ class GachaponStore:
         guild.setdefault("winners", [])
         guild.setdefault("banners", [])
         guild.setdefault("history", [])
+        guild.setdefault("obtained", {})
+        if not guild.get("obtained_v"):
+            self._backfill_obtained(guild)
+            self._save()
         if not guild.get("ecos"):
             # Una vez por servidor: los premios ya ganados y el historial también hablan de ecos.
             for user in guild["users"].values():
@@ -755,8 +907,9 @@ class GachaponStore:
             for user_id in user_ids:
                 user = self._user(guild_id, user_id)
                 user["vc_minutes"] += 1
+                rw.track(user, today, "vc")
                 if rush:
-                    rw.daily(user, today)["rush"] += 1
+                    rw.track(user, today, "rush")
                 rw.mark_day(user, today, "vc")
                 user["carry"] = int(user["carry"]) + rate
                 whole, user["carry"] = divmod(user["carry"], 60)
@@ -796,8 +949,17 @@ class GachaponStore:
                 return f"No tienes {amount} ec. Tienes {source['coins']} ec."
             source["coins"] -= amount
             self._user(guild_id, receiver)["coins"] += amount
+            today = today_key()
+            rw.track(source, today, "give_max", amount, how="max")
+            rw.track(source, today, "give", amount)
             self._save()
             return None
+
+    def track_event(self, guild_id: int, user_id: int, event: str, value: Any = 1, how: str = "add") -> None:
+        """Apunta algo para las misiones desde fuera (p. ej. una tirada ×5)."""
+        with self._lock:
+            rw.track(self._user(guild_id, user_id), today_key(), event, value, how=how)
+            self._save()
 
     def buy(self, guild_id: int, user_id: int, kind: str, amount: int) -> str | None:
         """Compra tiradas de ruleta (`r`) o de gacha (`g`)."""
@@ -811,6 +973,12 @@ class GachaponStore:
                 return f"Te faltan {price - user['coins']} ec."
             user["coins"] -= price
             user["r_tokens" if kind == "r" else "g_tokens"] += amount
+            today = today_key()
+            rw.track(user, today, "spend", price)
+            if kind == "g":
+                rw.track(user, today, "buy_g_max", amount, how="max")
+                if amount >= PACK_SIZE:
+                    rw.track(user, today, "buy_pack")
             self._save()
             return None
 
@@ -841,18 +1009,74 @@ class GachaponStore:
             return amount
 
     def take_token(self, guild_id: int, user_id: int, kind: str) -> bool:
+        return self.take_tokens(guild_id, user_id, kind, 1) == 1
+
+    def take_tokens(self, guild_id: int, user_id: int, kind: str, count: int) -> int:
+        """Gasta hasta `count` tiradas (`r` cinta, `g` gacha, `x` Boosted Ticket). Devuelve cuántas."""
         with self._lock:
             user = self._user(guild_id, user_id)
-            key = "r_tokens" if kind == "r" else "g_tokens"
-            if user[key] <= 0:
-                return False
-            user[key] -= 1
+            key = {"r": "r_tokens", "g": "g_tokens", "x": "x_tokens"}[kind]
+            taken = max(0, min(int(user[key]), count))
+            if taken:
+                user[key] -= taken
+                self._save()
+            return taken
+
+    def use_recharge(self, guild_id: int, user_id: int) -> str | None:
+        """Recarga de emergencia: +20 ec si te has quedado sin dinero."""
+        with self._lock:
+            user = self._user(guild_id, user_id)
+            if int(user["recharges"]) <= 0:
+                return "No tienes recargas de emergencia. Salen en la cinta."
+            if user["coins"] >= RECHARGE_BELOW:
+                return f"Solo se puede usar con menos de {RECHARGE_BELOW} ec. Tienes {user['coins']} ec."
+            user["recharges"] -= 1
+            user["coins"] += RECHARGE_AMOUNT
             self._save()
-            return True
+            return None
 
     def _add_inventory(self, user: dict[str, Any], name: str, rarity_id: str) -> None:
         user["inventory"].insert(0, {"name": name, "rarity": rarity_id, "at": int(time.time())})
         del user["inventory"][MAX_INVENTORY:]
+
+    # -- lo que ha salido en el servidor ---------------------------------------
+
+    def _record(self, guild: dict[str, Any], key: str, kind: str, name: str, rarity_id: str, user_id: int, count: int = 1) -> None:
+        """Apunta que a alguien le ha tocado algo (para la colección del servidor)."""
+        row = guild.setdefault("obtained", {}).setdefault(key, {"kind": kind, "name": name, "rarity": rarity_id, "count": 0, "users": {}})
+        row.update(name=name, rarity=rarity_id)
+        row["count"] += count
+        row["users"][str(user_id)] = int(row["users"].get(str(user_id), 0)) + count
+
+    def _backfill_obtained(self, guild: dict[str, Any]) -> None:
+        """Una vez por servidor: lo que ya tenía la gente antes de llevar la cuenta."""
+        if guild.get("obtained_v"):
+            return
+        cfg = guild["config"]
+        for uid, user in guild["users"].items():
+            for cid in user.get("cosmetics", []):
+                item = cosmetic(cfg, cid)
+                if item is not None:
+                    self._record(guild, f"cos:{cid}", "cosmetic", cosmetic_title(item), item["rarity"], int(uid))
+            if int(user.get("won_banner", 0)):
+                self._record(guild, f"dest:{cfg['banner_name']}", "dest", cfg["banner_name"], DEST_ID, int(uid), int(user["won_banner"]))
+        guild["obtained_v"] = 1
+
+    def obtained(self, guild_id: int) -> list[dict[str, Any]]:
+        """Todo lo que ha salido: de lo más raro a lo más común y, dentro, lo que más veces."""
+        with self._lock:
+            guild = self._guild(guild_id)
+            cfg = guild["config"]
+            rows = [{"key": key, **copy.deepcopy(row)} for key, row in guild.get("obtained", {}).items()]
+            rows.sort(key=lambda r: (-rarity_level(cfg, r["rarity"]), -r["count"], r["name"].lower()))
+            return rows
+
+    def banner_winners(self, guild_id: int) -> list[tuple[int, int]]:
+        """(persona, veces) de quien ha ganado el destacado, de más a menos."""
+        with self._lock:
+            users = self._guild(guild_id)["users"]
+            rows = [(int(uid), int(u.get("won_banner", 0))) for uid, u in users.items() if int(u.get("won_banner", 0)) > 0]
+            return sorted(rows, key=lambda r: -r[1])
 
     # -- recompensas -----------------------------------------------------------
 
@@ -862,10 +1086,13 @@ class GachaponStore:
         if not rw.in_greet_window(now):
             return False
         with self._lock:
-            state = rw.daily(self._user(guild_id, user_id), now.date().isoformat())
-            if state["greet"]:
+            user = self._user(guild_id, user_id)
+            today = now.date().isoformat()
+            state = rw.daily(user, today)
+            if state["ev"].get("greet"):
                 return False
-            state["greet"] = 1
+            rw.track(user, today, "greet")
+            rw.mark_day(user, today, "greet")
             self._save()
             return True
 
@@ -882,19 +1109,31 @@ class GachaponStore:
     def _mark_season(self, guild_id: int, user: dict[str, Any], game: str) -> None:
         rw.mark_season(user, today_key(), self._guild(guild_id)["config"].get("season_start"), game)
 
+    def _played(self, guild_id: int, user: dict[str, Any], game: str) -> None:
+        """Ha jugado a algo: racha de la semana, juegos distintos de hoy y temporada."""
+        today = today_key()
+        rw.mark_day(user, today, "play")
+        rw.track(user, today, "games", game)
+        rw.track(user, today, game)
+        if game in ("casino", "reel", "gacha"):
+            self._mark_season(guild_id, user, game)
+
+    def todays_dailies(self, guild_id: int) -> tuple[rw.Daily, ...]:
+        return rw.todays_dailies(str(guild_id), today_key())
+
     def rewards(self, guild_id: int, user_id: int) -> list[dict[str, Any]]:
         with self._lock:
-            return rw.entries(self._user(guild_id, user_id), today_key(), self.season(guild_id))
+            return rw.entries(self._user(guild_id, user_id), today_key(), self.season(guild_id), str(guild_id))
 
     def claimable_rewards(self, guild_id: int, user_id: int) -> int:
         with self._lock:
-            return len(rw.claimable(self._user(guild_id, user_id), today_key(), self.season(guild_id)))
+            return len(rw.claimable(self._user(guild_id, user_id), today_key(), self.season(guild_id), str(guild_id)))
 
     def claim_reward(self, guild_id: int, user_id: int, reward_id: str) -> tuple[str | None, int]:
         """Canjea una recompensa. Devuelve (error, ecos cobrados)."""
         with self._lock:
             user = self._user(guild_id, user_id)
-            error, amount = rw.claim(user, reward_id, today_key(), self.season(guild_id))
+            error, amount = rw.claim(user, reward_id, today_key(), self.season(guild_id), str(guild_id))
             if error is None:
                 user["coins"] += amount
                 self._save()
@@ -904,66 +1143,127 @@ class GachaponStore:
         """Canjea todo lo que esté listo. Devuelve (cuántas, ecos cobrados)."""
         with self._lock:
             user = self._user(guild_id, user_id)
-            today, season = today_key(), self.season(guild_id)
+            today, season, key = today_key(), self.season(guild_id), str(guild_id)
             count = total = 0
-            for reward_id, _amount in rw.claimable(user, today, season):
-                error, amount = rw.claim(user, reward_id, today, season)
-                if error is None:
-                    count += 1
-                    total += amount
+            # Primero las diarias: canjearlas puede completar «Cumplidor».
+            for _round in range(2):
+                for reward_id, _amount in rw.claimable(user, today, season, key):
+                    error, amount = rw.claim(user, reward_id, today, season, key)
+                    if error is None:
+                        count += 1
+                        total += amount
             if count:
                 user["coins"] += total
                 self._save()
             return count, total
 
-    # -- ruleta --------------------------------------------------------------
+    # -- cinta -----------------------------------------------------------------
 
-    def roll_roulette(self, guild_id: int, user_id: int, rng: random.Random | None = None) -> dict[str, Any]:
-        """Elige un premio y lo aplica (salvo doble o nada, que espera a que la persona
-        decida). Devuelve el premio y la config del momento para dibujarlo."""
+    @staticmethod
+    def _pick(rewards: list[dict[str, Any]], rng: random.Random) -> dict[str, Any]:
+        total = sum(max(0.0, float(r["weight"])) for r in rewards) or 1.0
+        pick = rng.random() * total
+        for row in rewards:
+            pick -= max(0.0, float(row["weight"]))
+            if pick < 0:
+                return row
+        return rewards[-1]
+
+    def _give_object(self, guild: dict[str, Any], user: dict[str, Any], user_id: int, item: dict[str, Any], mult: int = 1) -> dict[str, Any]:
+        """Da un objeto: si es nuevo se guarda; si ya lo tenía, ecos. Devuelve qué ha pasado."""
+        cfg = guild["config"]
+        is_new = item["id"] not in user["objects"]
+        coins = 0 if is_new else duplicate_object_coins(cfg, item["rarity"]) * mult
+        if is_new:
+            user["objects"].append(item["id"])
+            rw.track(user, today_key(), "new_item")
+            if rarity_level(cfg, item["rarity"]) >= 2:
+                self._add_inventory(user, item["name"], item["rarity"])
+        user["coins"] += coins
+        self._record(guild, f"obj:{item['id']}", "object", gobj.object_label(item), item["rarity"], user_id)
+        return {"object": item["id"], "name": item["name"], "set": item["set"], "rarity": item["rarity"], "new": is_new, "coins": coins}
+
+    def _random_object(self, cfg: dict[str, Any], rarity_id: str, rng: random.Random) -> dict[str, Any] | None:
+        objects = [o for o in cfg.get("objects", []) if o.get("gacha")]
+        same = [o for o in objects if o["rarity"] == rarity_id]
+        return rng.choice(same or objects) if (same or objects) else None
+
+    def roll_roulette(self, guild_id: int, user_id: int, rng: random.Random | None = None, *, boosted: bool = False) -> dict[str, Any]:
+        """Elige un premio de la cinta y lo aplica (salvo el 10 o nada, que espera a que la
+        persona decida). Con el Boost, la cinta se empuja 1 o 2 casillas y vale la de
+        después. Con `boosted` (Boosted Ticket) lo que toque se multiplica por 10.
+        Devuelve el premio, el boost si lo hubo, lo que se ha dado y la config del momento."""
         rng = rng or random.Random()
         with self._lock:
-            cfg = self._guild(guild_id)["config"]
+            guild = self._guild(guild_id)
+            cfg = guild["config"]
             rewards = cfg["roulette"]
-            pick = rng.random() * roulette_total(cfg)
-            reward = rewards[0]
-            for row in rewards:
-                pick -= max(0.0, float(row["weight"]))
-                if pick < 0:
-                    reward = row
-                    break
+            no_ticket = [r for r in rewards if r["kind"] not in ("don", "ticket")] or rewards
+            reward = self._pick(no_ticket if boosted else rewards, rng)
+            boost = shift = None
+            if reward["kind"] == "boost":
+                boost, shift = reward, rng.choice((1, 2))
+                landing = [r for r in (no_ticket if boosted else rewards) if r["kind"] != "boost"] or rewards
+                reward = self._pick(landing, rng)
             user = self._user(guild_id, user_id)
-            rw.mark_day(user, today_key(), "play")
-            self._mark_season(guild_id, user, "reel")
+            self._played(guild_id, user, "reel")
+            today = today_key()
+            if boost is not None:
+                rw.track(user, today, "boost")
+            mult = TICKET_MULT if boosted else 1
             kind = reward["kind"]
+            given: dict[str, Any] = {"mult": mult}
             if kind == "coins":
-                user["coins"] += roulette_value(cfg, reward)
+                given["coins"] = roulette_value(cfg, reward) * mult
+                user["coins"] += given["coins"]
             elif kind == "spins":
-                user["r_tokens"] += int(reward["n"])
+                user["r_tokens"] += int(reward["n"]) * mult
             elif kind == "gacha":
-                user["g_tokens"] += int(reward["n"])
+                user["g_tokens"] += int(reward["n"]) * mult
+            elif kind == "pity":
+                user["pity"] = min(float(cfg["hard_pity"]), float(user["pity"]) + int(reward["n"]) * mult)
+            elif kind == "recharge":
+                user["recharges"] += int(reward.get("n", 1)) * mult
+            elif kind == "ticket":
+                user["x_tokens"] += int(reward.get("n", 1))
+            elif kind == "object":
+                item = self._random_object(cfg, reward["rarity"], rng)
+                if item is not None:
+                    given.update(self._give_object(guild, user, user_id, item, mult))
+                else:
+                    given["coins"] = cfg["spin_price"] * mult
+                    user["coins"] += given["coins"]
             elif kind == "item":
                 self._add_inventory(user, str(reward.get("name", "Premio")), reward["rarity"])
+                self._record(guild, f"item:{reward.get('name', 'Premio')}", "item", str(reward.get("name", "Premio")), reward["rarity"], user_id)
             self._save()
-            return {"reward": copy.deepcopy(reward), "config": copy.deepcopy(cfg)}
+            return {"reward": copy.deepcopy(reward), "boost": copy.deepcopy(boost), "shift": shift, "given": given, "config": copy.deepcopy(cfg)}
 
     def settle_double(self, guild_id: int, user_id: int, flip: bool, rng: random.Random | None = None) -> tuple[bool, int]:
-        """Doble o nada: cobrar el precio de la tirada o lanzar la moneda (doble o el
-        premio mínimo, nunca 0). Devuelve (ganó, ecos)."""
+        """10 o nada: cobrar el precio de la tirada o lanzar la moneda. Si sale bien, un
+        Boosted Ticket (la próxima tirada de cinta ×10); si sale mal, nada.
+        Devuelve (ganó, ecos cobrados)."""
         rng = rng or random.Random()
         with self._lock:
             cfg = self._guild(guild_id)["config"]
             user = self._user(guild_id, user_id)
             if not flip:
-                amount, won = cfg["spin_price"], True
-            else:
-                won = rng.random() < 0.5
-                amount = cfg["spin_price"] * 2 if won else roulette_minimum(cfg)
-            user["coins"] += amount
+                user["coins"] += cfg["spin_price"]
+                self._save()
+                return True, cfg["spin_price"]
+            won = rng.random() < 0.5
+            if won:
+                user["x_tokens"] += 1
             self._save()
-            return won, amount
+            return won, 0
 
     # -- ruleta de casino ----------------------------------------------------
+
+    def _lost(self, user: dict[str, Any], amount: int, before: int) -> None:
+        """Misiones de apostar: «All in» si apuesta todo y «Mal día» si pierde."""
+        today = today_key()
+        if amount >= rw.ALLIN_MIN and amount >= before:
+            rw.track(user, today, "allin")
 
     def play_casino(self, guild_id: int, user_id: int, color: str, amount: int, rng: random.Random | None = None) -> dict[str, Any]:
         """Apuesta `amount` a «red», «black» o «green». Cobra, gira y paga al momento."""
@@ -978,9 +1278,12 @@ class GachaponStore:
             user = self._user(guild_id, user_id)
             if user["coins"] < amount:
                 return {"error": f"No tienes {amount} ec. Tienes {user['coins']} ec."}
+            before = user["coins"]
             user["coins"] -= amount
-            rw.mark_day(user, today_key(), "play")
-            self._mark_season(guild_id, user, "casino")
+            self._played(guild_id, user, "casino")
+            today = today_key()
+            self._lost(user, amount, before)
+            rw.track(user, today, color)
             if color == "red":
                 user["max_red"] = max(int(user["max_red"]), amount)
             number = rng.choice(CASINO_WHEEL)
@@ -988,19 +1291,126 @@ class GachaponStore:
             won = landed == color
             payout = amount * (CASINO_GREEN_MULT if color == "green" else 2) if won else 0
             user["coins"] += payout
+            if won:
+                rw.track(user, today, "casino_win")
+                if color == "green":
+                    rw.track(user, today, "green_win")
+            else:
+                rw.track(user, today, "lose", amount)
             self._save()
             return {"number": number, "color": landed, "won": won, "payout": payout, "amount": amount, "bet": color}
 
+    # -- blackjack -------------------------------------------------------------
+
+    def bj_hand(self, guild_id: int, user_id: int) -> dict[str, Any] | None:
+        with self._lock:
+            hand = self._user(guild_id, user_id).get("bj")
+            return copy.deepcopy(hand) if hand else None
+
+    def _bj_settle(self, user: dict[str, Any], hand: dict[str, Any]) -> None:
+        """Paga una mano terminada y apunta las misiones."""
+        today = today_key()
+        user["coins"] += hand["payout"]
+        rw.track(user, today, "bj_hand")
+        if bj.won(hand):
+            rw.track(user, today, "bj_win")
+            if hand["doubled"]:
+                rw.track(user, today, "bj_double_win")
+            if bj.total(hand["player"])[0] == 21 and len(hand["player"]) >= 3:
+                rw.track(user, today, "bj_21")
+        if hand["result"] == "blackjack":
+            rw.track(user, today, "bj_natural")
+            user["bj_naturals"] = int(user.get("bj_naturals", 0)) + 1
+        if hand["payout"] == 0:
+            rw.track(user, today, "lose", hand["bet"])
+        user["bj"] = None
+
+    def bj_deal(self, guild_id: int, user_id: int, bet: int, rng: random.Random | None = None) -> dict[str, Any]:
+        """Empieza una mano. Devuelve la mano (o {"error"})."""
+        with self._lock:
+            user = self._user(guild_id, user_id)
+            if user.get("bj"):
+                return {"error": "Ya tienes una mano en juego."}
+            if not 1 <= bet <= CASINO_MAX_BET:
+                return {"error": f"La apuesta va de 1 a {CASINO_MAX_BET} ec."}
+            if user["coins"] < bet:
+                return {"error": f"No tienes {bet} ec. Tienes {user['coins']} ec."}
+            before = user["coins"]
+            user["coins"] -= bet
+            self._played(guild_id, user, "bj")
+            self._lost(user, bet, before)
+            hand = bj.new_hand(bet, rng)
+            user["bj"] = hand
+            if hand["done"]:
+                self._bj_settle(user, hand)
+            self._save()
+            return copy.deepcopy(hand)
+
+    def bj_action(self, guild_id: int, user_id: int, action: str) -> dict[str, Any]:
+        """`hit`, `stand` o `double` sobre la mano en curso. Devuelve la mano (o {"error"})."""
+        with self._lock:
+            user = self._user(guild_id, user_id)
+            hand = user.get("bj")
+            if not hand:
+                return {"error": "No tienes ninguna mano en juego."}
+            if action == "double":
+                if not bj.can_double(hand):
+                    return {"error": "Solo puedes doblar con las dos primeras cartas."}
+                if user["coins"] < hand["bet"]:
+                    return {"error": f"Para doblar necesitas {hand['bet']} ec más."}
+                user["coins"] -= hand["bet"]
+                bj.double(hand)
+            elif action == "hit":
+                bj.hit(hand)
+            elif action == "stand":
+                bj.stand(hand)
+            else:
+                return {"error": "Esa jugada no existe."}
+            if hand["done"]:
+                self._bj_settle(user, hand)
+            self._save()
+            return copy.deepcopy(hand)
+
+    def bj_abandoned(self, guild_id: int, user_id: int) -> dict[str, Any] | None:
+        """Turno abandonado con la mano a medias: se planta solo."""
+        with self._lock:
+            if not self._user(guild_id, user_id).get("bj"):
+                return None
+        hand = self.bj_action(guild_id, user_id, "stand")
+        return None if "error" in hand else hand
+
     # -- gacha ---------------------------------------------------------------
 
-    def roll_gacha(self, guild_id: int, user_id: int, rng: random.Random | None = None) -> dict[str, Any]:
+    def _generated_tag(self, cfg: dict[str, Any], rng: random.Random, names: tuple[list[str], list[str]] | None) -> dict[str, Any] | None:
+        """Una etiqueta hecha con gente y canales del servidor (nueva o ya existente)."""
+        if not names:
+            return None
+        made = gobj.generate_tag(rng, names[0], names[1])
+        if made is None:
+            return None
+        text, rarity_id = made
+        if not any(r["id"] == rarity_id for r in cfg["rarities"]):
+            rarity_id = cfg["rarities"][0]["id"]
+        existing = next((c for c in cfg["cosmetics"] if c["slot"] == "title" and c["name"].lower() == text.lower()), None)
+        if existing is not None:
+            return existing
+        if sum(1 for c in cfg["cosmetics"] if c.get("generated")) >= MAX_GENERATED_TAGS:
+            return None
+        item = {"id": f"ti-g{self._next_id(cfg)}", "slot": "title", "name": text, "rarity": rarity_id, "value": None,
+                "default": False, "gacha": False, "custom": True, "generated": True}
+        cfg["cosmetics"].append(item)
+        return item
+
+    def roll_gacha(self, guild_id: int, user_id: int, rng: random.Random | None = None,
+                   names: tuple[list[str], list[str]] | None = None) -> dict[str, Any]:
+        """Una tirada. `names` (gente, canales) sirve para inventar etiquetas."""
         rng = rng or random.Random()
         with self._lock:
             guild = self._guild(guild_id)
             cfg = guild["config"]
             user = self._user(guild_id, user_id)
-            rw.mark_day(user, today_key(), "play")
-            self._mark_season(guild_id, user, "gacha")
+            self._played(guild_id, user, "gacha")
+            today = today_key()
             pity = float(user["pity"]) + 1
             result: dict[str, Any]
             if rng.random() < chance_at(cfg, pity) or not gacha_rarities(cfg):
@@ -1009,6 +1419,7 @@ class GachaponStore:
                 user["won_banner"] += 1
                 guild["winners"].insert(0, {"user_id": user_id, "at": int(time.time()), "prize": cfg["banner_name"]})
                 del guild["winners"][MAX_WINNERS:]
+                self._record(guild, f"dest:{cfg['banner_name']}", "dest", cfg["banner_name"], DEST_ID, user_id)
             else:
                 pool = gacha_rarities(cfg)
                 pick = rng.random() * sum(float(r["weight"]) for r in pool)
@@ -1018,28 +1429,123 @@ class GachaponStore:
                     if pick < 0:
                         chosen = row
                         break
-                pool = gacha_pool(cfg, chosen["id"])
-                kind = "cosmetic" if rng.random() < cosmetic_share(cfg, chosen["id"]) else "prize"
-                item = rng.choice([p for p in pool if p["type"] == kind])
+                shares = type_shares(cfg, chosen["id"])
+                roll = rng.random()
+                kind = "cosmetic" if roll < shares["cosmetic"] else "object" if roll < shares["cosmetic"] + shares["object"] else "prize"
+                pool_items = gacha_pool(cfg, chosen["id"])
+                item = rng.choice([p for p in pool_items if p["type"] == kind] or pool_items)
+                kind = item["type"]
+                # Parte de los cosméticos son etiquetas hechas con gente y canales del servidor.
+                if kind == "cosmetic" and rarity_level(cfg, chosen["id"]) <= 2 and rng.random() < TAG_SHARE:
+                    tag = self._generated_tag(cfg, rng, names)
+                    if tag is not None:
+                        item = {"type": "cosmetic", **tag}
                 user["pity"] = pity
-                if item["type"] == "cosmetic":
+                if kind == "cosmetic":
                     # Cosmético: si es nuevo se guarda; si ya lo tenía, se convierte en ecos.
                     is_new = item["id"] not in user["cosmetics"]
-                    coins = 0 if is_new else duplicate_coins(cfg, chosen["id"])
+                    coins = 0 if is_new else duplicate_coins(cfg, item["rarity"])
                     if is_new:
                         user["cosmetics"].append(item["id"])
+                        rw.track(user, today, "new_item")
                     result = {
-                        "rarity": chosen["id"], "icon": "🎨", "name": cosmetic_title(item), "coins": coins,
-                        "cosmetic": item["id"], "slot": item["slot"], "new": is_new,
+                        "rarity": item["rarity"], "icon": "🏷️" if item["slot"] == "title" else "🎨", "name": cosmetic_title(item), "coins": coins,
+                        "cosmetic": item["id"], "slot": item["slot"], "new": is_new, "generated": bool(item.get("generated")),
                     }
+                    self._record(guild, f"cos:{item['id']}", "cosmetic", cosmetic_title(item), item["rarity"], user_id)
+                elif kind == "object":
+                    got = self._give_object(guild, user, user_id, item)
+                    result = {"rarity": item["rarity"], "icon": "◆", "name": got["name"], "coins": got["coins"],
+                              "object": item["id"], "set": item["set"], "new": got["new"]}
                 else:
                     result = {"rarity": chosen["id"], "icon": item.get("icon", "◆"), "name": item["name"], "coins": int(item.get("coins", 0))}
-                user["coins"] += result["coins"]
-            keep = rarity_level(cfg, result["rarity"]) >= 2 or result["rarity"] == DEST_ID
+                    if not item.get("coins"):
+                        self._record(guild, f"prize:{item['name']}", "prize", item["name"], chosen["id"], user_id)
+                user["coins"] += result["coins"] if kind != "object" else 0
+            level = rarity_level(cfg, result["rarity"])
+            if level >= 1:
+                rw.track(user, today, "gacha_rare")
+            if level >= 2:
+                rw.track(user, today, "gacha_epic")
+            keep = level >= 2 and not result.get("object")
             if keep and not (result.get("cosmetic") and not result.get("new")):
                 self._add_inventory(user, result["name"], result["rarity"])
             self._save()
             return {**result, "pity": user["pity"], "config": copy.deepcopy(cfg)}
+
+    # -- objetos y cosas que se pueden quitar ------------------------------------
+
+    @property
+    def objects_dir(self) -> Path:
+        return self.media_dir / "objects"
+
+    def object_image(self, object_id: str) -> bytes | None:
+        path = gobj.image_path(self.objects_dir, object_id)
+        try:
+            return path.read_bytes() if path.exists() else None
+        except OSError:
+            return None
+
+    def update_object(self, guild_id: int, object_id: str, **fields: Any) -> str | None:
+        """El admin cambia la rareza, si sale en el gacha o la dirección de la imagen."""
+        with self._lock:
+            cfg = self._guild(guild_id)["config"]
+            item = game_object(cfg, object_id)
+            if item is None:
+                return "Ese objeto ya no existe."
+            if "rarity" in fields and not any(r["id"] == fields["rarity"] for r in cfg["rarities"]):
+                return "Esa rareza no existe."
+            item.update(fields)
+            self._save()
+            return None
+
+    def grant_thing(self, guild_id: int, user_id: int, thing_id: str, give: bool) -> str | None:
+        """Da o quita un cosmético o un objeto a una persona."""
+        with self._lock:
+            cfg = self._guild(guild_id)["config"]
+            if cosmetic(cfg, thing_id) is not None:
+                return self.grant_cosmetic(guild_id, user_id, thing_id, give)
+            item = game_object(cfg, thing_id)
+            if item is None:
+                return "Eso no existe."
+            user = self._user(guild_id, user_id)
+            owned = thing_id in user["objects"]
+            if give:
+                if owned:
+                    return "Ya lo tiene."
+                user["objects"].append(thing_id)
+            else:
+                if not owned:
+                    return "No lo tiene."
+                user["objects"].remove(thing_id)
+            self._save()
+            return None
+
+    def remove_from_all(self, guild_id: int, thing_id: str) -> int:
+        """Quita un cosmético o un objeto a todo el mundo. Devuelve a cuántos se lo quitó."""
+        with self._lock:
+            guild = self._guild(guild_id)
+            cfg = guild["config"]
+            item = cosmetic(cfg, thing_id)
+            removed = 0
+            for user in guild["users"].values():
+                if item is not None:
+                    if thing_id in user.get("cosmetics", []):
+                        user["cosmetics"].remove(thing_id)
+                        removed += 1
+                    if user.get("equipped", {}).get(item["slot"]) == thing_id:
+                        del user["equipped"][item["slot"]]
+                elif thing_id in user.get("objects", []):
+                    user["objects"].remove(thing_id)
+                    removed += 1
+            if removed:
+                self._save()
+            return removed
+
+    def owners(self, guild_id: int, thing_id: str) -> list[int]:
+        with self._lock:
+            users = self._guild(guild_id)["users"]
+            return [int(uid) for uid, u in users.items() if thing_id in u.get("cosmetics", []) or thing_id in u.get("objects", [])]
 
     # -- historial -----------------------------------------------------------
 
@@ -1075,6 +1581,7 @@ class GachaponStore:
             if not item.get("default") and cosmetic_id not in user["cosmetics"]:
                 return "Todavía no lo tienes. Sale en el gacha."
             user["equipped"][slot] = cosmetic_id
+            rw.track(user, today_key(), "equip")
             self._save()
             return None
 

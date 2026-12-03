@@ -23,11 +23,12 @@ from typing import Any, Callable
 
 from noah_bot.modules import gachapon as gp
 from noah_bot.modules import gachapon_anim as anim
+from noah_bot.modules import gachapon_objects as gobj
 
 log = logging.getLogger(__name__)
-ART_VERSION = "5"  # súbelo si cambia el dibujo, para no reutilizar GIF viejos
+ART_VERSION = "6"  # súbelo si cambia el dibujo, para no reutilizar GIF viejos
 SHARED = "comun"  # la ruleta de casino no depende del servidor
-REEL_VARIANTS = 2
+REEL_VARIANTS = 3
 STAR_VARIANTS = 1
 Render = Callable[[int], anim.Animation]
 
@@ -46,7 +47,9 @@ class AnimationCache:
 
     @staticmethod
     def signature(cfg: dict[str, Any]) -> str:
-        relevant = {key: cfg.get(key) for key in ("rarities", "banner_color", "banner_name", "roulette", "spin_price", "gacha", "cosmetics")}
+        # Sin «gacha» ni «cosmetics»: las etiquetas que se generan solas los cambian a menudo
+        # y no deben tirar toda la caché (cada premio del gacha ya va en su propia clave).
+        relevant = {key: cfg.get(key) for key in ("rarities", "banner_color", "banner_name", "roulette", "spin_price")}
         return _short(ART_VERSION + json.dumps(relevant, sort_keys=True, ensure_ascii=False))
 
     def _dir(self, scope: str, signature: str) -> Path:
@@ -91,23 +94,32 @@ class AnimationCache:
 
     # -- animaciones concretas -----------------------------------------------
 
-    def _reel_job(self, cfg: dict[str, Any], reward: dict[str, Any]) -> tuple[str, Render, int]:
-        return f"cinta{reward['id']}", lambda seed: anim.render_roulette(cfg, reward, seed=seed), REEL_VARIANTS
+    def _reel_job(self, cfg: dict[str, Any], reward: dict[str, Any], boost: dict[str, Any] | None = None,
+                  shift: int = 0, mult: int = 1) -> tuple[str, Render, int]:
+        key = f"cinta{reward['id']}"
+        if boost is not None:
+            key = f"cinta-boost{shift}-{reward['id']}"
+        if mult > 1:
+            key = f"{key}-x{mult}"
+        render = lambda seed: anim.render_roulette(cfg, reward, seed=seed, boost=boost, shift=shift, mult=mult)  # noqa: E731
+        return key, render, REEL_VARIANTS
 
-    def _star_job(self, cfg: dict[str, Any], rarity_id: str, name: str) -> tuple[str, Render, int]:
-        key = f"estrella-{rarity_id}-{_short(name)}"
-        return key, lambda seed: anim.render_star(cfg, {"rarity": rarity_id, "name": name}, seed=seed), STAR_VARIANTS
+    def _star_job(self, cfg: dict[str, Any], rarity_id: str, name: str, image: bytes | None = None) -> tuple[str, Render, int]:
+        key = f"estrella-{rarity_id}-{_short(name + (hashlib.sha1(image).hexdigest() if image else ''))}"
+        result = {"rarity": rarity_id, "name": name, "image": image}
+        return key, lambda seed: anim.render_star(cfg, result, seed=seed), STAR_VARIANTS
 
     def _coin_job(self, cfg: dict[str, Any], won: bool) -> tuple[str, Render, int]:
-        low = f"{gp.roulette_minimum(cfg)} ec"
-        return f"moneda-{int(won)}-{low}", lambda seed: anim.render_coin(won, low, seed=seed), 1
+        # 10 o nada: si sale cara te llevas el Boosted Ticket (×10); si no, nada.
+        return f"moneda10-{int(won)}", lambda seed: anim.render_coin(won, "0", seed=seed, high_label="×10"), 1
 
-    async def reel(self, guild_id: int, cfg: dict[str, Any], reward: dict[str, Any]) -> anim.Animation:
-        key, render, variants = self._reel_job(cfg, reward)
+    async def reel(self, guild_id: int, cfg: dict[str, Any], reward: dict[str, Any], *,
+                   boost: dict[str, Any] | None = None, shift: int = 0, mult: int = 1) -> anim.Animation:
+        key, render, variants = self._reel_job(cfg, reward, boost, shift, mult)
         return await self._get(str(guild_id), self.signature(cfg), key, render, variants)
 
-    async def star(self, guild_id: int, cfg: dict[str, Any], rarity_id: str, name: str) -> anim.Animation:
-        key, render, variants = self._star_job(cfg, rarity_id, name)
+    async def star(self, guild_id: int, cfg: dict[str, Any], rarity_id: str, name: str, image: bytes | None = None) -> anim.Animation:
+        key, render, variants = self._star_job(cfg, rarity_id, name, image)
         return await self._get(str(guild_id), self.signature(cfg), key, render, variants)
 
     async def coin(self, guild_id: int, cfg: dict[str, Any], won: bool) -> anim.Animation:
@@ -119,33 +131,40 @@ class AnimationCache:
 
     # -- preparar en segundo plano --------------------------------------------
 
-    def _jobs(self, cfg: dict[str, Any]) -> list[tuple[str, Render, int]]:
+    def _jobs(self, cfg: dict[str, Any], image_for: Callable[[str], bytes | None] | None = None) -> list[tuple[str, Render, int]]:
         jobs = [self._reel_job(cfg, reward) for reward in cfg["roulette"]]
         jobs.append(self._star_job(cfg, gp.DEST_ID, cfg["banner_name"]))
         for rarity in cfg["rarities"]:
             for item in gp.gacha_pool(cfg, rarity["id"]):
-                name = gp.cosmetic_title(item) if item["type"] == "cosmetic" else item["name"]
-                jobs.append(self._star_job(cfg, rarity["id"], name))
+                if item["type"] == "cosmetic":
+                    jobs.append(self._star_job(cfg, rarity["id"], gp.cosmetic_title(item)))
+                elif item["type"] == "object":
+                    image = image_for(item["id"]) if image_for else None
+                    jobs.append(self._star_job(cfg, rarity["id"], gobj.object_label(item), image))
+                else:
+                    jobs.append(self._star_job(cfg, rarity["id"], item["name"]))
         jobs += [self._coin_job(cfg, True), self._coin_job(cfg, False)]
         return jobs
 
-    def prewarm(self, guild_id: int, cfg: dict[str, Any], *, include_casino: bool = False) -> None:
+    def prewarm(self, guild_id: int, cfg: dict[str, Any], *, include_casino: bool = False,
+                image_for: Callable[[str], bytes | None] | None = None) -> None:
         """Prepara en segundo plano lo que falte. Si ya había una preparación en marcha
         para este servidor, la cancela (la config ha vuelto a cambiar)."""
         scope = str(guild_id)
         running = self._warming.get(scope)
         if running is not None and not running.done():
             running.cancel()
-        self._warming[scope] = asyncio.create_task(self._prewarm(scope, cfg, include_casino))
+        self._warming[scope] = asyncio.create_task(self._prewarm(scope, cfg, include_casino, image_for))
 
-    async def _prewarm(self, scope: str, cfg: dict[str, Any], include_casino: bool) -> None:
+    async def _prewarm(self, scope: str, cfg: dict[str, Any], include_casino: bool,
+                       image_for: Callable[[str], bytes | None] | None = None) -> None:
         signature = self.signature(cfg)
         await asyncio.to_thread(self._clean, scope, signature)
         if include_casino:  # las ruletas de una versión anterior del dibujo
             await asyncio.to_thread(self._clean, SHARED, ART_VERSION)
         made = 0
         try:
-            work: list[tuple[str, str, str, Render, int]] = [(scope, signature, *job) for job in self._jobs(cfg)]
+            work: list[tuple[str, str, str, Render, int]] = [(scope, signature, *job) for job in await asyncio.to_thread(self._jobs, cfg, image_for)]
             if include_casino:
                 for number in gp.CASINO_WHEEL:
                     work.append((SHARED, ART_VERSION, f"ruleta{number}", lambda seed, n=number: anim.render_casino(n, seed=seed), 1))
