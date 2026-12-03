@@ -257,15 +257,6 @@ async def _idle_files(bot: discord.Client, guild: discord.Guild) -> list[discord
     return files
 
 
-def _missions_text(guild: discord.Guild, store: gp.GachaponStore) -> str:
-    """Las diarias de hoy, a la vista de todos en el banner."""
-    lines = ["**Misiones de hoy**"]
-    for daily in store.todays_dailies(guild.id):
-        lines.append(f"{daily.icon} **{daily.name}** · `{daily.reward} ec` — {daily.desc}")
-    lines.append("-# Cambian cada día. Se canjean en **Perfil** → Recompensas.")
-    return "\n".join(lines)
-
-
 def _button(action: str, label: str, style: discord.ButtonStyle, arg: str | None = None, disabled: bool = False) -> "BannerButton":
     return BannerButton(action, arg, label=label, style=style, disabled=disabled)
 
@@ -288,7 +279,6 @@ def build_banner_view(guild: discord.Guild, store: gp.GachaponStore, session: Se
             items.append(discord.MediaGalleryItem(f"attachment://{EXTRA_FILE}", description="Arte del banner"))
         items.append(discord.MediaGalleryItem(f"attachment://{BANNER_FILE}", description=f"Banner: {cfg['banner_name']}"))
         box.add_item(discord.ui.MediaGallery(*items))
-        box.add_item(discord.ui.TextDisplay(_missions_text(guild, store)))
         # Arriba los juegos (todos grises menos Gacha, el protagonista); abajo lo de consultar.
         row = discord.ui.ActionRow()
         row.add_item(_button("casino", "Ruleta", GREY_BUTTON))
@@ -2199,7 +2189,7 @@ class RewardsView(discord.ui.LayoutView):
         await self._after(interaction, f"🎁 **+{total} ec** por {what} · ahora tienes {_amount(coins, 'ec')}.", True)
 
 
-def build_rules_view(cfg: dict[str, Any], dailies: tuple[rw.Daily, ...] = ()) -> discord.ui.LayoutView:
+def build_rules_view(cfg: dict[str, Any]) -> discord.ui.LayoutView:
     box = discord.ui.Container(accent_color=_color(cfg["banner_color"]))
     box.add_item(discord.ui.TextDisplay("## Cómo funciona"))
     _gap(box, line=True, large=True)
@@ -2279,8 +2269,8 @@ def build_rules_view(cfg: dict[str, Any], dailies: tuple[rw.Daily, ...] = ()) ->
         f"### 🪙 Ecos\n{cfg['coins_per_hour']} ec por hora en VC, con al menos otra persona y sin ensordecer."
     ))
     _gap(box)
-    dailies = f"**Diarias de hoy** (salen {rw.DAILY_COUNT} al azar de {len(rw.DAILY_POOL)})\n" + "\n".join(
-        f"{d.icon} **{d.name}** · +{d.reward} ec\n-# {d.desc}" for d in (dailies or rw.DAILY_POOL[:rw.DAILY_COUNT]))
+    # Las diarias de hoy solo se ven en Recompensas.
+    dailies = f"**Diarias** · cada día salen {rw.DAILY_COUNT} al azar, de 10 a 30 ec según lo difíciles. Míralas en Recompensas."
     # Las semanales y las metas, en una línea cada una (el detalle está en Recompensas).
     ladders = "\n".join(
         f"{lad.icon} **{lad.name}** · +{lad.reward} ec" + (" por nivel" if len(lad.tiers) > 1 else "")
@@ -3354,8 +3344,7 @@ def register_gachapon_commands(bot: commands.Bot, noah_group: commands.Group) ->
     async def rules(ctx: commands.Context) -> None:
         if ctx.guild is None:
             return
-        store = _store(bot)
-        await ctx.send(view=build_rules_view(store.config(ctx.guild.id), store.todays_dailies(ctx.guild.id)), allowed_mentions=NO_MENTIONS)
+        await ctx.send(view=build_rules_view(_store(bot).config(ctx.guild.id)), allowed_mentions=NO_MENTIONS)
 
     async def admin(ctx: commands.Context) -> None:
         if ctx.guild is None:
