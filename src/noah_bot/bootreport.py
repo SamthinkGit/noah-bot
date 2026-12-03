@@ -15,6 +15,11 @@ Con NOAH_REPORT_CHANNEL_ID en el .env, en ese canal. El «arrancado» va solo po
 - Si después se queda colgado (el bucle del bot sin responder 60 s): lo mismo.
 - Errores que se registren mientras funciona (agrupados, como mucho uno cada minuto).
 
+Además, cada informe con traza se manda a ntfy.sh (servicio público de notificaciones,
+sin registro; los mensajes se borran solos en unas horas), al tema NTFY_TOPIC, para poder
+leerlo desde fuera de Discord. Antes se borran el token y cualquier variable del
+entorno que parezca secreta.
+
 NOAH_BOOT_REPORT=0 en el .env lo apaga.
 """
 
@@ -42,7 +47,36 @@ LOOP_STALL = 60  # s con el bucle del bot sin responder -> informe de cuelgue
 ERROR_EVERY = 60  # s entre informes de errores en marcha
 STATE_FILE = Path(".noah_boot_report")  # para no repetir la misma traza en bucle
 
+NTFY_URL = "https://ntfy.sh"
+NTFY_TOPIC = "noah-bot-trazas-4662c3493e18186d"
+SECRET_HINTS = ("TOKEN", "KEY", "SECRET", "PASSWORD", "PASS", "WEBHOOK", "COOKIE", "AUTH")
+
 log = logging.getLogger(__name__)
+
+
+def _redact(text: str, extra: tuple[str, ...] = ()) -> str:
+    """Quita el token y los valores de variables del entorno que parezcan secretas."""
+    secrets = [v for k, v in os.environ.items() if any(h in k.upper() for h in SECRET_HINTS) and len(v) >= 8]
+    for value in sorted({*secrets, *[e for e in extra if e and len(e) >= 8]}, key=len, reverse=True):
+        text = text.replace(value, "[oculto]")
+    return text
+
+
+def send_outside(title: str, text: str) -> bool:
+    """Manda la traza a ntfy.sh (fuera de Discord). Si es larga, va como archivo adjunto."""
+    try:
+        body = text.encode("utf-8", "replace")
+        headers = {"Title": title.encode("ascii", "ignore").decode()[:200] or "Noah", "User-Agent": "noah-bot"}
+        if len(body) > 3500:
+            headers["Filename"] = "traza.txt"
+        req = urllib.request.Request(f"{NTFY_URL}/{NTFY_TOPIC}", data=body, method="PUT" if "Filename" in headers else "POST",
+                                     headers=headers)
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            resp.read()
+        return True
+    except Exception as exc:
+        print(f"[bootreport] no se pudo mandar la traza fuera de Discord: {exc!r}", file=sys.stderr)
+        return False
 
 
 def _git_version() -> str:
@@ -156,6 +190,10 @@ class BootReporter:
         No lanza nunca."""
         if not self.enabled:
             return
+        text = _redact(text, (self.token,))
+        if attachment is not None:
+            attachment = _redact(attachment, (self.token,))
+            send_outside(f"{text.splitlines()[0][:120]} ({self.version})", text + "\n\n" + attachment)
         targets: list[str] = []
         if public:
             targets = [self._channel] if self._channel else self._game_channels()[:3]
