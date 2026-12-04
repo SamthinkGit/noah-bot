@@ -15,6 +15,7 @@ from noah_bot.commands.gachapon import register_gachapon_commands
 from noah_bot.commands.guard import register_guard_commands
 from noah_bot.commands.modlog import register_modlog_commands
 from noah_bot.commands.rules import register_rules_commands
+from noah_bot.commands.shell import register_shell_commands
 from noah_bot.commands.monitor import register_monitor_commands
 from noah_bot.commands.presentations import register_presentations_commands
 from noah_bot.commands.rrpp import register_rrpp_commands
@@ -753,3 +754,4 @@ def register_noah_commands(bot: commands.Bot) -> None:
     register_stickers_commands(bot, noah)
     register_gachapon_commands(bot, noah)
     register_ai_commands(bot, noah)
+    register_shell_commands(bot, noah)

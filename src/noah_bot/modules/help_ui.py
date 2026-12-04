@@ -28,6 +28,7 @@ INDEX_ORDER = (
     "general",
     "ai",
     "monitor",
+    "shell",
     "vc",
     "tts",
     "spotify",

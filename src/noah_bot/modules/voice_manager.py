@@ -622,6 +622,23 @@ class VoiceManager:
         )
         return records[:limit]
 
+    def last_leave_in_channel(self, channel_id: int) -> dict[str, Any] | None:
+        """La salida más reciente registrada de ese canal (quién y cuándo), si la hay."""
+        latest: dict[str, Any] | None = None
+        for user in self._users.values():
+            if user.get("last_channel_id") != channel_id or not user.get("last_left_at"):
+                continue
+            if latest is None or str(user["last_left_at"]) > str(latest["last_left_at"]):
+                latest = user
+        if latest is None:
+            return None
+        return {
+            "user_id": latest.get("user_id"),
+            "display_name": latest.get("display_name"),
+            "joined_at": latest.get("last_joined_at"),
+            "left_at": latest.get("last_left_at"),
+        }
+
     def get_active_sessions(self, *, guild_id: int | None = None) -> list[dict[str, Any]]:
         sessions: list[dict[str, Any]] = []
 

@@ -122,3 +122,40 @@ Consultas (`.noah mod help`): `flags`, `flags @user…`, `user @user`, `notes @u
 `note @user <texto>` (con capturas o respondiendo a un mensaje) y `remove <nº>`.
 
 **Datos**: `modlog.json` (en `.gitignore`).
+
+---
+
+## 🖥️ Noah Shell
+
+Un Discord minimalista **de solo lectura** en tu terminal: servidores, canales, mensajes
+(markdown, embeds, respuestas, reacciones, adjuntos como enlace), búsqueda con filtros y
+actividad de los canales de voz. Solo para el **dueño del bot**.
+
+1. En Discord: `.noah shell init` (o `.noah shell init 6` para 6 horas; por defecto 24).
+   Noah abre un túnel https y te manda por DM la URL y el token.
+2. En tu ordenador, desde la carpeta del repo (tras `uv sync`):
+
+```bash
+uv run noah-shell https://xxxx.trycloudflare.com --token <token>
+```
+
+3. `.noah shell stop` cierra la shell, invalida el token y desconecta a todos.
+   `.noah shell status` enseña la URL, las sesiones abiertas y cuándo caduca.
+
+No hace falta saber la IP del servidor ni abrir puertos: Noah usa un Cloudflare Quick Tunnel
+(descarga `cloudflared` a `~/.cache/noah-bot/` si no está) y, si no puede, `ssh` contra
+localhost.run. Si el túnel se cae, se reabre solo y te llega la nueva URL por DM. Cada
+conexión nueva también te avisa por DM.
+
+**Atajos**: `tab`/`1 2 3` paneles · `↑↓` moverse · `←→` panel anterior/siguiente ·
+`enter` entrar / detalles del mensaje · `r` ir a la respuesta · `s` spoilers · `/` buscar
+(`de:` `en:` `menciona:` `tiene:` `antes:` `después:` `durante:` `fijado:`) · `v` voz ·
+`?` ayuda · `q` salir.
+
+**Variables opcionales** (en el `.env` del bot): `NOAH_SHELL_PORT` (8765),
+`NOAH_SHELL_TUNNEL` (`cloudflared`, `localhost.run` o `none` para conexión directa con el
+puerto abierto) y `NOAH_SHELL_PUBLIC_URL` (si ya tienes tu propio dominio o proxy).
+
+**Datos**: `shell_activity.json` (mensajes por hora y sesiones de cada canal de voz; se
+registra siempre, aunque la shell esté cerrada, y no afecta a los niveles de voz). El cliente
+guarda lo último leído en `~/.config/noah-shell/state.json`.
