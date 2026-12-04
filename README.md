@@ -69,6 +69,14 @@ Si todo está correcto, deberías ver algo como:
 Bot connected as Noah
 ```
 
+Para tenerlo siempre encendido en Windows (se relanza solo tras `.noah kill` o un crash, haciendo `git pull` y `uv sync` antes) usa:
+
+```bat
+scripts\noah_loop.bat
+```
+
+Guarda la salida en `out.log` y los errores en `err.log`.
+
 
 
 ---
