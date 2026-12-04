@@ -5,6 +5,8 @@
 - Blackjack de salida (as y figura o 10) paga 6:5; ganar paga ×1,9 (la apuesta y un 90 % más);
   empatar devuelve la apuesta. Así la banca se queda de media un 7-10 % de lo apostado.
 - Doblar: solo con las dos primeras cartas; dobla la apuesta, recibes una carta y te plantas.
+- Si el crupier tiene blackjack de salida no se dice al repartir: juegas tu mano igual y se
+  descubre al final (gana a todo salvo a otro blackjack de salida).
 - Sin dividir ni seguro, para que sea rápido.
 
 La mano se guarda en el usuario (`user["bj"]`) para que un reinicio no se trague la apuesta.
@@ -66,8 +68,9 @@ def new_hand(bet: int, rng: random.Random | None = None) -> dict[str, Any]:
     shoe = new_shoe(rng)
     hand = {"bet": bet, "player": [shoe.pop(), shoe.pop()], "dealer": [shoe.pop(), shoe.pop()],
             "shoe": shoe[:40], "doubled": False, "done": False, "result": None, "payout": 0}
-    # Blackjack de salida (tuyo o del crupier): se resuelve al momento.
-    if is_natural(hand["player"]) or is_natural(hand["dealer"]):
+    # Tu blackjack de salida se resuelve al momento (no hay nada que decidir). El del crupier
+    # no: juegas igual y se descubre cuando él juega.
+    if is_natural(hand["player"]):
         _finish(hand)
     return hand
 
@@ -111,10 +114,10 @@ def _finish(hand: dict[str, Any]) -> None:
         result, payout = "push", bet
     elif natural:
         result, payout = "blackjack", bet + _profit(bet, NATURAL_PROFIT)
-    elif dealer_natural:
-        result, payout = "lose", 0
     elif me > 21:
         result, payout = "bust", 0
+    elif dealer_natural:
+        result, payout = "lose", 0
     elif dealer > 21:
         result, payout = "dealer_bust", bet + _profit(bet, WIN_PROFIT)
     elif me > dealer:
@@ -141,14 +144,21 @@ RESULT_TEXT = {
 
 
 def instant(hand: dict[str, Any]) -> bool:
-    """La mano se resolvió al repartir (blackjack de salida de alguien), sin jugar."""
-    return hand["done"] and len(hand["player"]) == 2 and (is_natural(hand["player"]) or is_natural(hand["dealer"]))
+    """La mano se resolvió al repartir (tu blackjack de salida), sin jugar."""
+    return hand["done"] and is_natural(hand["player"])
+
+
+def _dealer_natural_wins(hand: dict[str, Any]) -> bool:
+    """Gana el crupier por su blackjack de salida (y no porque te hayas pasado tú)."""
+    return is_natural(hand["dealer"]) and not is_natural(hand["player"]) and total(hand["player"])[0] <= 21
 
 
 def headline(hand: dict[str, Any]) -> str:
     """Resultado en pocas palabras (para la animación)."""
     if instant(hand) and is_natural(hand["dealer"]):
-        return "Blackjack los dos" if is_natural(hand["player"]) else "El crupier tiene blackjack"
+        return "Blackjack los dos"
+    if _dealer_natural_wins(hand):
+        return "El crupier tiene blackjack"
     return RESULT_TEXT.get(hand["result"] or "", "")
 
 
@@ -156,7 +166,9 @@ def describe(hand: dict[str, Any]) -> str:
     me, _ = total(hand["player"])
     dealer, _ = total(hand["dealer"])
     if instant(hand) and is_natural(hand["dealer"]):
-        return "Empate: blackjack los dos" if is_natural(hand["player"]) else f"El crupier tiene blackjack de salida · tú {me}"
+        return "Empate: blackjack los dos"
+    if _dealer_natural_wins(hand):
+        return f"El crupier tenía blackjack de salida · tú {me}"
     text = RESULT_TEXT.get(hand["result"] or "", "")
     if hand["result"] == "bust":
         return f"{text} con {me}"
