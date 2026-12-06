@@ -6,6 +6,7 @@ from dotenv import load_dotenv
 
 from noah_bot.commands import register_commands
 from noah_bot.modules.bot_context import create_bot_context
+from noah_bot.modules.shutdown import bind_children_to_process
 
 
 def load_token() -> str:
@@ -34,6 +35,7 @@ def create_bot() -> commands.Bot:
 
 
 def main() -> None:
+    bind_children_to_process()
     bot = create_bot()
     bot.run(load_token())
 

@@ -1,5 +1,4 @@
 import asyncio
-import os
 import re
 import time
 
@@ -29,6 +28,7 @@ from noah_bot.commands.noah_ai import register_ai_commands
 from noah_bot.commands.vc_stats import register_vc_stats_commands
 from noah_bot.commands.waifu import register_waifu_commands
 from noah_bot.modules.bot_context import get_bot_context
+from noah_bot.modules.shutdown import shutdown_bot
 from noah_bot.modules.daily_stats import overlap_seconds_for_current_day
 from noah_bot.modules.dice import build_d20_embed
 from noah_bot.modules.help_ui import (
@@ -316,9 +316,7 @@ def register_noah_commands(bot: commands.Bot) -> None:
     @noah.command()
     async def kill(ctx: commands.Context) -> None:
         await ctx.send("💀 Noah is shutting down.")
-        get_bot_context(ctx.bot).monitor.save()
-        await asyncio.sleep(0.5)
-        os._exit(0)
+        await shutdown_bot(ctx.bot)
 
     @noah.command()
     async def help(ctx: commands.Context) -> None:

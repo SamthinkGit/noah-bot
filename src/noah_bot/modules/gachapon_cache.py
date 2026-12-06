@@ -49,6 +49,11 @@ async def run_render(render: Callable[..., anim.Animation], *args: Any) -> anim.
     return await asyncio.get_running_loop().run_in_executor(_pool, functools.partial(render, *args))
 
 
+def shutdown_render_pool() -> None:
+    """Descarta lo pendiente al apagar el bot (los hilos mueren con el proceso)."""
+    _pool.shutdown(wait=False, cancel_futures=True)
+
+
 def _short(text: str) -> str:
     return hashlib.sha1(text.encode("utf-8")).hexdigest()[:12]
 
