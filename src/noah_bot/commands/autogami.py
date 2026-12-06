@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 import re
 from contextlib import suppress
@@ -7,6 +8,7 @@ from pathlib import Path
 import discord
 from discord.ext import commands
 
+from noah_bot.modules.autogami import PBKDF2_ITERATIONS, AutogamiTokenStore, TokenInspection
 from noah_bot.modules.bot_context import get_bot_context, is_guard_active
 from noah_bot.modules.discord_formatter import (
     _parse_embed_metadata,
@@ -27,6 +29,8 @@ AUTOGAMI_V_DELAY_SECONDS = 6
 AUTOGAMI_V_RESPONSE_TIMEOUT_SECONDS = 3
 AUTOGAMI_TRADE_DELAY_SECONDS = 5.5
 AUTOGAMI_TRADE_VIEW_TIMEOUT_SECONDS = 300
+VAULT_VIEW_TIMEOUT_SECONDS = 300
+VAULT_COLOR = discord.Color.from_rgb(180, 108, 255)
 WAIFUGAMI_BOT_USER_ID = 722418701852344391
 CHEST_TRIGGER_PATTERN = re.compile(r"\.open\s+<treasure\s+type>", re.IGNORECASE)
 USER_MENTION_PATTERN = re.compile(r"^<@!?(\d+)>$")
@@ -58,6 +62,11 @@ HELP = register_help(
                     HelpEntry(".noah autogami sync", "Instrucciones y el RAR para sacar tu token."),
                     HelpEntry(".noah autogami sync <token>", "Borra tu mensaje, pide consentimiento y guarda el token cifrado."),
                     HelpEntry(".noah autogami test", "Envía `test success` con tu token sincronizado."),
+                    HelpEntry(
+                        ".noah autogami vault",
+                        "Solo el dueño de Noah: panel por DM para elegir usuario y ver su token cifrado y el original.",
+                        staff=True,
+                    ),
                 ),
             ),
             HelpSection(
@@ -1097,6 +1106,166 @@ async def _run_autogami_v(ctx: commands.Context, values: tuple[str, ...]) -> Non
         await _send_autogami_merged_batches(ctx, captured_batches)
 
 
+def _check_line(ok: bool, text: str) -> str:
+    return f"{'✅' if ok else '❌'} {text}"
+
+
+def _build_vault_embed(inspection: TokenInspection, mode: str) -> discord.Embed:
+    name = inspection.username or str(inspection.user_id)
+    embed = discord.Embed(
+        title=f"🔐 Bóveda Autogami · {name}",
+        color=VAULT_COLOR if inspection.ok else discord.Color.red(),
+    )
+    lines = [
+        f"<@{inspection.user_id}> · `{inspection.user_id}`",
+        f"Actualizado: `{inspection.updated_at or '?'}`",
+        "",
+        _check_line(inspection.mac_ok, "MAC válido: el fichero descifra con la contraseña y no está alterado"),
+        _check_line(inspection.disk_matches_memory, "El token descifrado del disco es idéntico al de memoria"),
+        _check_line(not inspection.plaintext_leaked, "El token en claro no aparece en el fichero (ni tal cual ni en base64)"),
+    ]
+    if inspection.error:
+        lines += ["", f"⚠️ {inspection.error}"]
+    lines += ["", f"**{'Todo correcto' if inspection.ok else 'Algo no cuadra'}**"]
+    embed.description = "\n".join(lines)
+
+    iterations = f"{PBKDF2_ITERATIONS:,}".replace(",", ".")
+    embed.add_field(
+        name="Fichero",
+        value=(
+            f"`{inspection.file_path}`\n"
+            f"{inspection.file_size} B en disco · ciphertext {inspection.ciphertext_size} B · "
+            f"v{inspection.version if inspection.version is not None else '?'} · "
+            f"PBKDF2-SHA256 ×{iterations}"
+        ),
+        inline=False,
+    )
+
+    if mode == "cipher":
+        embed.add_field(name="Salt", value=f"`{inspection.salt_b64 or '—'}`", inline=False)
+        embed.add_field(name="Nonce", value=f"`{inspection.nonce_b64 or '—'}`", inline=False)
+        embed.add_field(name="MAC (HMAC-SHA256)", value=f"`{inspection.mac_b64 or '—'}`", inline=False)
+        if inspection.token_ciphertext_b64:
+            start = inspection.token_offset
+            end = start + len(base64.b64decode(inspection.token_ciphertext_b64))
+            embed.add_field(
+                name=f"Token cifrado · bytes {start}–{end} del ciphertext (base64)",
+                value=f"```{inspection.token_ciphertext_b64}```",
+                inline=False,
+            )
+        else:
+            embed.add_field(name="Token cifrado", value="No pude localizarlo dentro del ciphertext.", inline=False)
+        embed.set_footer(text="Todo el almacén se cifra en un solo bloque; esto es el trozo que tapa el token.")
+    elif mode == "plain":
+        embed.add_field(
+            name=f"Token original · {len(inspection.token)} caracteres",
+            value=f"||`{inspection.token}`||",
+            inline=False,
+        )
+        embed.set_footer(text="El token se oculta solo al cerrar el panel. No lo compartas.")
+    else:
+        embed.set_footer(text="Usa los botones para ver el cifrado o el original.")
+    return embed
+
+
+class AutogamiUserSelect(discord.ui.Select):
+    def __init__(self, users: list[tuple[int, str | None]], selected: int | None) -> None:
+        options = [
+            discord.SelectOption(
+                label=(username or str(user_id))[:100],
+                description=str(user_id),
+                value=str(user_id),
+                default=user_id == selected,
+            )
+            for user_id, username in users[:25]
+        ]
+        super().__init__(placeholder="Elige un usuario", options=options, row=0)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view = self.view
+        assert isinstance(view, AutogamiVaultView)
+        view.user_id = int(self.values[0])
+        view.mode = "summary"
+        await view.refresh(interaction)
+
+
+class AutogamiVaultView(discord.ui.View):
+    """Panel del dueño para comprobar que los tokens de Autogami se guardan bien cifrados."""
+
+    def __init__(self, store: AutogamiTokenStore, users: list[tuple[int, str | None]]) -> None:
+        super().__init__(timeout=VAULT_VIEW_TIMEOUT_SECONDS)
+        self.store = store
+        self.users = users
+        self.user_id: int | None = users[0][0] if len(users) == 1 else None
+        self.mode = "summary"
+        self.message: discord.Message | None = None
+        self.select = AutogamiUserSelect(users, self.user_id)
+        self.add_item(self.select)
+        self._sync()
+
+    def _sync(self) -> None:
+        for option in self.select.options:
+            option.default = option.value == str(self.user_id)
+        for button in (self.show_cipher, self.show_plain, self.hide):
+            button.disabled = self.user_id is None
+        self.show_cipher.style = discord.ButtonStyle.primary if self.mode == "cipher" else discord.ButtonStyle.secondary
+        self.show_plain.style = discord.ButtonStyle.danger if self.mode == "plain" else discord.ButtonStyle.secondary
+
+    def build_embed(self) -> discord.Embed:
+        if self.user_id is None:
+            return discord.Embed(
+                title="🔐 Bóveda Autogami",
+                description=f"{len(self.users)} usuario(s) con token guardado. Elige uno en el desplegable.",
+                color=VAULT_COLOR,
+            )
+        inspection = self.store.inspect_token(self.user_id)
+        if inspection is None:
+            return discord.Embed(
+                title="🔐 Bóveda Autogami",
+                description=f"`{self.user_id}` ya no tiene token guardado.",
+                color=discord.Color.red(),
+            )
+        return _build_vault_embed(inspection, self.mode)
+
+    async def refresh(self, interaction: discord.Interaction) -> None:
+        self._sync()
+        await interaction.response.edit_message(embed=self.build_embed(), view=self)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if await interaction.client.is_owner(interaction.user):  # type: ignore[attr-defined]
+            return True
+        await interaction.response.send_message("❌ Solo el dueño de Noah puede usar este panel.", ephemeral=True)
+        return False
+
+    async def on_timeout(self) -> None:
+        # Al caducar se vuelve al resumen para que el token no se quede a la vista en el DM.
+        if self.message is None:
+            return
+        self.mode = "summary"
+        with suppress(discord.HTTPException):
+            embed = self.build_embed()
+            embed.set_footer(text="Panel cerrado. Vuelve a usar .noah autogami vault.")
+            await self.message.edit(embed=embed, view=None)
+
+    @discord.ui.button(label="Ver cifrado", emoji="🔒", style=discord.ButtonStyle.secondary, row=1)
+    async def show_cipher(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        _ = button
+        self.mode = "cipher"
+        await self.refresh(interaction)
+
+    @discord.ui.button(label="Ver original", emoji="🔓", style=discord.ButtonStyle.secondary, row=1)
+    async def show_plain(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        _ = button
+        self.mode = "plain"
+        await self.refresh(interaction)
+
+    @discord.ui.button(label="Ocultar", emoji="🙈", style=discord.ButtonStyle.secondary, row=1)
+    async def hide(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        _ = button
+        self.mode = "summary"
+        await self.refresh(interaction)
+
+
 def register_autogami_commands(bot: commands.Bot, noah_group: commands.Group) -> None:
     @bot.listen("on_message")
     async def _handle_autogami_chest_spawn(message: discord.Message) -> None:
@@ -1231,6 +1400,34 @@ def register_autogami_commands(bot: commands.Bot, noah_group: commands.Group) ->
         await ctx.send(
             f"❌ El test de Autogami falló con estado HTTP {status}: {error_body}"
         )
+
+    @autogami.command()
+    async def vault(ctx: commands.Context) -> None:
+        if not await ctx.bot.is_owner(ctx.author):
+            await ctx.send("❌ Solo el dueño de Noah puede usar este comando.", delete_after=8)
+            return
+
+        if ctx.guild is not None:
+            with suppress(discord.HTTPException):
+                await ctx.message.delete()
+
+        store = get_bot_context(ctx.bot).autogami_tokens
+        users = store.token_users()
+        if not users:
+            await ctx.author.send("🔐 No hay ningún token de Autogami guardado todavía. Usa `.noah autogami sync <token>`.")
+            return
+
+        view = AutogamiVaultView(store, users)
+        try:
+            view.message = await ctx.author.send(embed=view.build_embed(), view=view)
+        except discord.Forbidden:
+            await ctx.send(
+                f"{ctx.author.mention} no puedo mandarte DMs: ábrelos para ver la bóveda.",
+                delete_after=10,
+            )
+            return
+        if ctx.guild is not None:
+            await ctx.send("🔐 Te he mandado la bóveda por DM.", delete_after=8)
 
     @autogami.command()
     async def addfav(

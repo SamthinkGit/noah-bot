@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import secrets
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -44,13 +45,17 @@ def _keystream(key: bytes, nonce: bytes, length: int) -> bytes:
     return bytes(output[:length])
 
 
-def _encrypt_payload(data: dict[str, Any], password: str) -> dict[str, str | int]:
-    plaintext = json.dumps(
+def _serialize_state(data: dict[str, Any]) -> bytes:
+    return json.dumps(
         data,
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),
     ).encode("utf-8")
+
+
+def _encrypt_payload(data: dict[str, Any], password: str) -> dict[str, str | int]:
+    plaintext = _serialize_state(data)
     salt = secrets.token_bytes(16)
     nonce = secrets.token_bytes(16)
     key = _derive_key(password, salt)
@@ -82,6 +87,39 @@ def _decrypt_payload(payload: dict[str, Any], password: str) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError("Autogami token store has an invalid format.")
     return data
+
+
+@dataclass(frozen=True, slots=True)
+class TokenInspection:
+    """Lo que hay guardado de un usuario, visto desde el fichero cifrado del disco."""
+
+    user_id: int
+    username: str | None
+    updated_at: str | None
+    token: str
+    file_path: str
+    file_size: int
+    version: int | None
+    salt_b64: str
+    nonce_b64: str
+    mac_b64: str
+    ciphertext_size: int
+    # Trozo del ciphertext que corresponde exactamente a los bytes del token.
+    token_ciphertext_b64: str
+    token_offset: int
+    mac_ok: bool
+    disk_matches_memory: bool
+    plaintext_leaked: bool
+    error: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return (
+            self.error is None
+            and self.mac_ok
+            and self.disk_matches_memory
+            and not self.plaintext_leaked
+        )
 
 
 class AutogamiTokenStore:
@@ -333,3 +371,116 @@ class AutogamiTokenStore:
             except (TypeError, ValueError):
                 continue
         return guild_ids
+
+    def token_users(self) -> list[tuple[int, str | None]]:
+        """Usuarios con token guardado, como (id, nombre guardado)."""
+        users = []
+        for user_key, user_data in self._users.items():
+            if not isinstance(user_data, dict):
+                continue
+            token = user_data.get("token")
+            if not isinstance(token, str) or not token.strip():
+                continue
+            try:
+                user_id = int(user_key)
+            except (TypeError, ValueError):
+                continue
+            username = user_data.get("username")
+            users.append((user_id, username if isinstance(username, str) else None))
+        return users
+
+    def inspect_token(self, user_id: int) -> TokenInspection | None:
+        """Relee el fichero del disco y comprueba cómo quedó cifrado el token de un usuario.
+
+        Todo el estado se cifra como un único bloque, así que el «cifrado del token» es
+        el trozo del ciphertext que cae justo encima de los bytes del token en el JSON
+        original (el cifrado es de flujo: mismo tamaño y misma posición).
+        """
+        token = self.get_token(user_id)
+        if token is None:
+            return None
+
+        user_data = self._users.get(self._user_key(user_id), {})
+        username = user_data.get("username")
+        updated_at = user_data.get("updated_at")
+        empty = dict(
+            user_id=user_id,
+            username=username if isinstance(username, str) else None,
+            updated_at=updated_at if isinstance(updated_at, str) else None,
+            token=token,
+            file_path=str(self.json_path.resolve()),
+            file_size=0,
+            version=None,
+            salt_b64="",
+            nonce_b64="",
+            mac_b64="",
+            ciphertext_size=0,
+            token_ciphertext_b64="",
+            token_offset=-1,
+            mac_ok=False,
+            disk_matches_memory=False,
+            plaintext_leaked=False,
+        )
+
+        try:
+            raw = self.json_path.read_bytes()
+            payload = json.loads(raw.decode("utf-8"))
+            salt = base64.b64decode(payload["salt"])
+            nonce = base64.b64decode(payload["nonce"])
+            ciphertext = base64.b64decode(payload["ciphertext"])
+            received_mac = base64.b64decode(payload["mac"])
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            return TokenInspection(**empty, error=f"No pude leer el fichero: {exc}")
+
+        token_bytes = token.encode("utf-8")
+        leaked = any(
+            needle in raw
+            for needle in (
+                token_bytes,
+                base64.b64encode(token_bytes),
+                base64.urlsafe_b64encode(token_bytes),
+            )
+        )
+        found = dict(
+            empty,
+            file_size=len(raw),
+            version=payload.get("version") if isinstance(payload.get("version"), int) else None,
+            salt_b64=payload["salt"],
+            nonce_b64=payload["nonce"],
+            mac_b64=payload["mac"],
+            ciphertext_size=len(ciphertext),
+            plaintext_leaked=leaked,
+        )
+
+        key = _derive_key(self.password, salt)
+        expected_mac = hmac.new(key, nonce + ciphertext, hashlib.sha256).digest()
+        if not hmac.compare_digest(received_mac, expected_mac):
+            return TokenInspection(**found, error="El MAC no cuadra: el fichero está alterado o la contraseña no es la misma.")
+
+        plaintext = _xor_bytes(ciphertext, _keystream(key, nonce, len(ciphertext)))
+        try:
+            state = json.loads(plaintext.decode("utf-8"))
+            disk_token = state["users"][self._user_key(user_id)]["token"]
+        except (ValueError, KeyError, TypeError):
+            return TokenInspection(**dict(found, mac_ok=True), error="El fichero descifra pero no tiene el token de este usuario.")
+
+        # Localiza el valor del token dentro del bloque de este usuario en el JSON original.
+        user_start = plaintext.find(json.dumps(self._user_key(user_id)).encode("utf-8") + b":{")
+        token_value = json.dumps(token, ensure_ascii=False).encode("utf-8")[1:-1]
+        marker = b'"token":"'
+        offset = -1
+        if user_start >= 0:
+            marker_at = plaintext.find(marker, user_start)
+            if marker_at >= 0 and plaintext.startswith(token_value, marker_at + len(marker)):
+                offset = marker_at + len(marker)
+        token_cipher = ciphertext[offset : offset + len(token_value)] if offset >= 0 else b""
+
+        return TokenInspection(
+            **dict(
+                found,
+                mac_ok=True,
+                disk_matches_memory=disk_token == token,
+                token_offset=offset,
+                token_ciphertext_b64=base64.b64encode(token_cipher).decode("ascii"),
+            )
+        )
