@@ -173,6 +173,15 @@ async def shutdown_bot(bot: commands.Bot, code: int = 0) -> None:
     except Exception:
         log.warning("Apagado: no se pudo guardar el monitor", exc_info=True)
 
+    # Noah Shell: avisar a los clientes, cerrar el túnel y guardar la actividad.
+    shell = getattr(bot, "noah_shell", None)
+    if shell is not None:
+        await _step("cerrar Noah Shell", shell.stop("Noah se está apagando."))
+        try:
+            shell.activity.save(force=True)
+        except Exception:
+            log.warning("Apagado: no se pudo guardar la actividad del shell", exc_info=True)
+
     # Salir de los canales de voz dispara los `after` que cierran ffmpeg.
     for voice_client in list(bot.voice_clients):
         await _step("desconectar voz", voice_client.disconnect(force=True))
