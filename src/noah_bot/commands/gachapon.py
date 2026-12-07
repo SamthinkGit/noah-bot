@@ -49,7 +49,7 @@ from noah_bot.modules.help_ui import HelpEntry, HelpModule, HelpSection, registe
 
 log = logging.getLogger(__name__)
 NO_MENTIONS = discord.AllowedMentions.none()
-TURN_IDLE_SECONDS = 90  # el turno se suelta solo tras este rato sin pulsar nada
+TURN_IDLE_SECONDS = 90  # sin pulsar nada en este rato, otra persona puede quedarse el banner (nada se cierra solo)
 BANNER_FILE = "gachapon.png"
 EXTRA_FILE = "gachapon_arte.png"
 GREEN = discord.Color(0x3ECF8E)
@@ -364,7 +364,7 @@ def build_banner_view(guild: discord.Guild, store: gp.GachaponStore, session: Se
                 _button("stand", "Plantarse", GREY_BUTTON),
                 _button("double", f"Doblar (+{hand['bet']} ec)", GREY_BUTTON, disabled=not can_double),
             ])
-            # Con la mano a medias no se sale: se acaba la mano (o se planta sola al rato).
+            # Con la mano a medias no se sale: se acaba la mano (o se planta sola si otra persona coge el banner).
             rows.append([_button("hist", "Historial", GREY_BUTTON), _button("exit", "Salir", GREY_BUTTON, disabled=True)])
         else:
             rows.append([
@@ -3916,26 +3916,6 @@ def register_gachapon_commands(bot: commands.Bot, noah_group: commands.Group) ->
                 for bet in changed:
                     await refresh_bet(bot, guild, bet["id"])
                 schedule_banner_refresh(bot, guild_id)
-        # Turnos abandonados: vuelve el banner.
-        now = time.monotonic()
-        for message_id, session in list(SESSIONS.items()):
-            # El perfil abierto en el banner no se cierra solo: se queda hasta que alguien pulsa «Volver».
-            if session.mode in ("idle", "profile") or session.busy or now - session.touched < TURN_IDLE_SECONDS:
-                continue
-            guild = bot.get_guild(session.guild_id)
-            channel = guild.get_channel(session.channel_id) if guild else None
-            if session.table:  # las mesas propias se cierran (se borran) solas
-                if guild is not None:
-                    await _close_table(bot, guild, message_id, session)
-                else:
-                    SESSIONS.pop(message_id, None)
-                continue
-            if guild is not None and session.mode == "bj" and session.player_id:
-                _abandon_bj(_store(bot), guild.id, session.player_id)
-            _to_idle(session)
-            if guild is not None and isinstance(channel, discord.abc.Messageable):
-                with suppress(discord.HTTPException):
-                    await _show(bot, guild, channel.get_partial_message(message_id), session)  # type: ignore[attr-defined]
 
     @gachapon_tick.error
     async def gachapon_tick_error(error: BaseException) -> None:
