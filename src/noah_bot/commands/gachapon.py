@@ -299,7 +299,6 @@ def build_banner_view(guild: discord.Guild, store: gp.GachaponStore, session: Se
         row.add_item(_button("me", "Perfil", GREY_BUTTON))
         row.add_item(_button("results", "Resultados", GREY_BUTTON))
         row.add_item(_button("news", "Novedades", GREY_BUTTON))
-        row.add_item(_button("commands", "Comandos", GREY_BUTTON))
         box.add_item(row)
         view.add_item(box)
         return view
@@ -626,7 +625,7 @@ async def on_banner_button(interaction: discord.Interaction, action: str, arg: s
     if action == "busy":
         await interaction.response.defer()
         return
-    if action == "commands":
+    if action == "commands":  # botón de banners viejos
         await interaction.response.send_message(view=CommandsView(bot, guild, message, _is_admin(user)), ephemeral=True, allowed_mentions=NO_MENTIONS)
         return
     if action in ("results", "hist"):
@@ -654,7 +653,7 @@ async def on_banner_button(interaction: discord.Interaction, action: str, arg: s
     if action == "news":
         await interaction.response.send_message(view=build_changelog_view(), ephemeral=True, allowed_mentions=NO_MENTIONS)
         return
-    if action == "collection":  # botón de banners viejos (ahora está en Comandos)
+    if action == "collection":  # botón de banners viejos (ahora con `.nachapon coleccion`)
         await interaction.response.send_message(view=CollectionView(bot, guild, user.id), ephemeral=True, allowed_mentions=NO_MENTIONS)
         return
     if action in ("casino", "bj", "reel", "gacha", "roulette"):
@@ -868,7 +867,7 @@ def _roulette_result_text(cfg: dict[str, Any], roll: dict[str, Any], pity_added:
     elif kind == "recharge":
         lines.append(f"-# Úsala cuando tengas menos de {gp.RECHARGE_BELOW} ec: te da {gp.RECHARGE_AMOUNT} ec (botón 🔋 o `.nachapon recarga`).")
     elif kind == "object" and given.get("object") and given["new"]:
-        lines.append("-# ¡Objeto nuevo para tu colección! Míralo en **Comandos → Colección**.")
+        lines.append("-# ¡Objeto nuevo para tu colección! Míralo con `.nachapon coleccion`.")
     if pity_added:
         lines.append(f"-# +{gp_fmt(pity_added)} de pity en el gacha por apostar hoy")
     return "\n".join(lines)
@@ -1193,7 +1192,7 @@ async def _pull(interaction: discord.Interaction, message: discord.Message, sess
             lines = [_gacha_line(cfg, result)]
             if result.get("new"):
                 if result.get("object"):
-                    lines.append("-# ¡Objeto nuevo para tu colección! Míralo en **Comandos → Colección** o en tu inventario.")
+                    lines.append("-# ¡Objeto nuevo para tu colección! Míralo con `.nachapon coleccion` o en tu inventario.")
                 elif result.get("slot") == "title":
                     lines.append("-# ¡Etiqueta nueva! Póntela con **Personalizar** en tu perfil.")
                 else:
