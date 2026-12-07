@@ -326,9 +326,10 @@ def _clean_channel(name: str) -> str | None:
 
 
 def _clean_user(name: str) -> str | None:
-    name = "".join(c for c in name if c.isalnum() or c in " ._-").strip()
-    name = name.split()[0] if name else ""
-    return name if 2 <= len(name) <= 12 else None
+    """El nombre entero (sin emojis ni símbolos raros), no solo la primera palabra."""
+    name = "".join(c for c in name if c.isalnum() or c in " ._-")
+    name = " ".join(name.split())
+    return name if 2 <= len(name) <= 20 else None
 
 
 def _article(word: str) -> str:
@@ -355,6 +356,8 @@ def generate_tag(rng: Any, users: list[str], channels: list[str]) -> tuple[str, 
     rng.shuffle(options)
     for kind, template, rarity_id, name in options:
         if kind == "u":
+            if "{u}s" in template and " " in name:
+                continue  # «Cazador de Juan Pérezs» no: el plural solo con nombres de una palabra
             text = template.format(u=name)
         else:
             text = template.format(de=_article(name), c=name)

@@ -439,8 +439,10 @@ def _reel_keys(cfg: dict[str, Any], reward: dict[str, Any], rng: random.Random,
 
 
 def _reel_tiles(cfg: dict[str, Any], keys: list[dict[str, Any]], x: float, *, speed: float = 0.0, win: int | None = None,
-                near: int | None = None, win_scale: float = 1.0, spot: float = 0.0, near_k: float = 0.0) -> Image.Image:
-    """Capa RGBA con las casillas. Las de los lados se apagan; `spot` las apaga más (foco)."""
+                near: int | None = None, win_scale: float = 1.0, spot: float = 0.0, near_k: float = 0.0,
+                win_face: Image.Image | None = None) -> Image.Image:
+    """Capa RGBA con las casillas. Las de los lados se apagan; `spot` las apaga más (foco).
+    `win_face`: lo que se dibuja en la casilla ganadora en vez de la casilla (la carta girando)."""
     layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     blur = max(0.0, min(1.0, (speed - 700) / 2200))
     y0 = REEL_CY - TH / 2 - 16
@@ -461,7 +463,7 @@ def _reel_tiles(cfg: dict[str, Any], keys: list[dict[str, Any]], x: float, *, sp
                 layer.alpha_composite(art._tile_for(cfg, keys[i], k * blur * alpha), (int(tx + offset), int(y0)))
         layer.alpha_composite(art._tile_for(cfg, keys[i], alpha), (int(tx), int(y0)))
     if win_tile is not None:
-        tile = art._tile_for(cfg, keys[win], 1.0, lit=True)
+        tile = win_face if win_face is not None else art._tile_for(cfg, keys[win], 1.0, lit=True)
         if win_scale != 1:
             tile = tile.resize((int(tile.width * win_scale), int(tile.height * win_scale)), Image.Resampling.BILINEAR)
         cx = win_tile + 16 + TW / 2
@@ -475,6 +477,26 @@ def _reel_marker(light: Light, k: float) -> None:
     light.draw.line((W / 2, top, W / 2, bottom), fill=scale(MOON, 0.55 + 0.45 * k), width=2)
     for y, d in ((top, 1), (bottom, -1)):
         light.draw.polygon([(W / 2 - 6, y - 3 * d), (W / 2 + 6, y - 3 * d), (W / 2, y + 6 * d)], fill=scale(RIBBON, 1.2))
+
+
+def _flip(front: Image.Image, back_face: Image.Image, u: float) -> Image.Image:
+    """Media vuelta de carta (u de 0 a 1): `front` se estrecha hasta el canto y se abre `back_face`."""
+    u = max(0.0, min(1.0, u))
+    side = front if u < 0.5 else back_face
+    width = max(2, int(side.width * abs(math.cos(math.pi * u))))
+    return side.resize((width, side.height), Image.Resampling.BILINEAR)
+
+
+def _object_face(cfg: dict[str, Any], reveal: dict[str, Any]) -> Image.Image:
+    """Cara de la carta con el objeto que ha tocado (imagen, nombre y saga)."""
+    rar = rarity(cfg, reveal["rarity"])
+    return art.mini_card(hex_to_rgb(rar["color"]), "", str(reveal["name"]), str(reveal.get("set") or rar["name"]),
+                         0, False, reveal.get("image"))  # sin estrellas: pisan los nombres de dos líneas
+
+
+REVEAL_AT_MS = 520  # tras parar la cinta, cuándo empieza a girar la carta del objeto
+REVEAL_FLIP_MS = 460
+REVEAL_HOLD_MS = 1500  # lo que se queda a la vista el objeto antes de acabar
 
 
 def _reel_result(cfg: dict[str, Any], reward: dict[str, Any], mult: int = 1) -> tuple[str, str]:
@@ -495,7 +517,10 @@ BOOST_RGB = (92, 200, 255)
 
 
 def render_roulette(cfg: dict[str, Any], reward: dict[str, Any], seed: int | None = None, *,
-                    boost: dict[str, Any] | None = None, shift: int = 0, mult: int = 1) -> Animation:
+                    boost: dict[str, Any] | None = None, shift: int = 0, mult: int = 1,
+                    reveal: dict[str, Any] | None = None) -> Animation:
+    """`reveal`: si toca un objeto ({"name", "set", "rarity", "image"}), la casilla ganadora
+    se da la vuelta como una carta y enseña cuál es."""
     rng = random.Random(seed)
     keys, target, side, final_x = _reel_keys(cfg, reward, rng, boost, shift)
     land = target + shift if boost else target
@@ -582,18 +607,35 @@ def render_roulette(cfg: dict[str, Any], reward: dict[str, Any], seed: int | Non
     big, small = _reel_result(cfg, reward, mult)
     if boost:
         small = f"{small} · boost +{shift}"
+    result_ms, pill_at = REEL_RESULT_MS, 300
+    front = face = None
+    if reveal is not None:
+        front, face = art._tile_for(cfg, reward, 1.0, lit=True), _object_face(cfg, reveal)
+        result_ms = REVEAL_AT_MS + REVEAL_FLIP_MS + REVEAL_HOLD_MS
+        pill_at = REVEAL_AT_MS + REVEAL_FLIP_MS // 2
+        big = str(reveal["name"])[:28]
+        small = f"{reveal.get('set') or 'Objeto'} · {rarity(cfg, reward['rarity'])['name']}"
     pop = burst(rng, W / 2, REEL_CY, 70 if is_rare(cfg, reward["rarity"]) or mult > 1 else 40, 320, colors=(rgb, rgb, *SHARD_COLORS), gravity=60)
     flash = 0.55
-    for t in range(FRAME_MS, REEL_RESULT_MS + 1, FRAME_MS):
+    flipped = False
+    for t in range(FRAME_MS, result_ms + 1, FRAME_MS):
         held_t = t - t % (2 * FRAME_MS)
+        win_face = None
+        if face is not None and t >= REVEAL_AT_MS:
+            u = (t - REVEAL_AT_MS) / REVEAL_FLIP_MS
+            win_face = _flip(front, face, u)
+            if u >= 0.5 and not flipped:  # al asomar el objeto: destello y cristales
+                flipped = True
+                pop += burst(rng, W / 2, REEL_CY, 46, 300, colors=(rgb, rgb, *SHARD_COLORS), gravity=60)
+                flash = 0.4
         bg = background(elapsed + t, halo=(W / 2, REEL_CY - 30, 190, 0.52 - 0.2 * min(1.0, held_t / 900)))
         bg = under(bg, _reel_tiles(cfg, keys, end_x, win=land, near=target + side if side else None,
-                                   win_scale=1 + 0.1 * back(t / 420), near_k=max(0.0, 1 - t / 500)))
+                                   win_scale=1 + 0.1 * back(t / 420), near_k=max(0.0, 1 - t / 500), win_face=win_face))
         light = Light()
         drift(ambient, light, dt, 0.55)
         fly(pop, light, dt)
         frame = compose(bg, light, flash=flash, flash_rgb=mix(rgb, MOON, 0.5), zoom=1.07 - 0.07 * ease_out(held_t / 700), focus=(W / 2, REEL_CY))
-        art._pill(frame, rgb, big, small, max(0.0, (t - 300) / 360))
+        art._pill(frame, rgb, big, small, max(0.0, (t - pill_at) / 360))
         flash *= 0.55
         film.add(frame)
     return film.finish([hex_to_rgb(level["color"]) for level in levels(cfg)] + [BOOST_RGB])
@@ -1673,10 +1715,13 @@ REEL5_BEST_DECEL_MS = 3800  # el mejor, el último, frena muy poco a poco
 REEL5_EASE = 3.0  # cuanto más alto, más rato se arrastra al final
 
 
-def render_super_reel(cfg: dict[str, Any], rolls: list[dict[str, Any]], big: str, small: str, seed: int | None = None) -> Animation:
-    """`rolls`: [{"reward", "boost", "shift"}] (lo que devuelve `roll_roulette`)."""
+def render_super_reel(cfg: dict[str, Any], rolls: list[dict[str, Any]], big: str, small: str, seed: int | None = None, *,
+                      reveals: list[dict[str, Any] | None] | None = None) -> Animation:
+    """`rolls`: [{"reward", "boost", "shift"}] (lo que devuelve `roll_roulette`). `reveals`: por
+    rodillo, el objeto que ha tocado (o None); esa casilla se da la vuelta y lo enseña."""
     rng = random.Random(seed)
     n = len(rolls)
+    reveals = list(reveals or []) + [None] * n
     xs = [W / 2 + (i - (n - 1) / 2) * REEL5_PITCH for i in range(n)]
     pay_y = H / 2 - 8
     targets = [rarity_level(cfg, r["reward"]["rarity"]) for r in rolls]
@@ -1710,7 +1755,10 @@ def render_super_reel(cfg: dict[str, Any], rolls: list[dict[str, Any]], big: str
     boost_ms, push_ms = 520, 480
     done_at = {i: stop[i] + (boost_ms + push_ms if columns[i]["shift"] else 0) for i in range(n)}
     t_all = max(done_at.values())
-    t_end = t_all + 1700
+    faces = {i: (art._tile_for(cfg, rolls[i]["reward"], 1.0, lit=True), _object_face(cfg, reveals[i]))
+             for i in range(n) if reveals[i] is not None}
+    flip_at = {i: done_at[i] + 350 for i in faces}
+    t_end = max([t_all + 1700] + [flip_at[i] + REVEAL_FLIP_MS + REVEAL_HOLD_MS for i in faces])
 
     def position(i: int, now: int) -> float:
         col = columns[i]
@@ -1775,6 +1823,14 @@ def render_super_reel(cfg: dict[str, Any], rolls: list[dict[str, Any]], big: str
                 elif final:
                     alpha *= 0.55
                 tile = art._tile_for(cfg, col["keys"][j], max(0.1, alpha), lit)
+                if lit and i in faces and now >= flip_at[i]:
+                    u = (now - flip_at[i]) / REVEAL_FLIP_MS
+                    tile = _flip(*faces[i], u)
+                    if u >= 0.5 and ("obj", i) not in fired:
+                        fired.add(("obj", i))
+                        obj_rgb = hex_to_rgb(rarity(cfg, rolls[i]["reward"]["rarity"])["color"])
+                        particles += burst(rng, xs[i], pay_y, 30, 240, colors=(obj_rgb, obj_rgb, *SHARD_COLORS), gravity=60)
+                        flash, flash_rgb = max(flash, 0.3), obj_rgb
                 if lit and i == best and n > 1:
                     pop = 1 + 0.12 * back((now - done_at[i]) / 380)
                     tile = tile.resize((int(tile.width * pop), int(tile.height * pop)), Image.Resampling.BILINEAR)

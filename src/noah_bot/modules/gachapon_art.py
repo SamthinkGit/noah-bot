@@ -438,13 +438,21 @@ def _pill(frame: Image.Image, rgb: tuple[int, int, int], big: str, small: str, k
         return
     layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(layer)
-    big_font, small_font = _font(22), _font(12, bold=False)
-    width = max(draw.textlength(big, font=big_font), draw.textlength(small, font=small_font)) + 40
+    # Textos largos (el total de una tirada ×5) se encogen hasta caber.
+    size = 22
+    big_font, small_font = _font(size), _font(12, bold=False)
+    while size > 11 and draw.textlength(big, font=big_font) > W - 56:
+        size -= 1
+        big_font = _font(size)
+    width = max(draw.textlength(big, font=big_font), draw.textlength(small, font=small_font) if small else 0) + 40
     x0, y1 = W / 2 - width / 2, H - 16
-    y0 = y1 - 58
+    y0 = y1 - (58 if small else 40)
     draw.rounded_rectangle((x0, y0, x0 + width, y1), 12, fill=(12, 13, 16, 235), outline=_mix(rgb, (0, 0, 0), 0.35) + (255,), width=1)
-    _text_center(draw, W / 2, y0 + 6, big, big_font, rgb + (255,))
-    _text_center(draw, W / 2, y0 + 36, small, small_font, (235, 236, 240, 200))
+    if small:
+        _text_center(draw, W / 2, y0 + 6 + (22 - size) / 2, big, big_font, rgb + (255,))
+        _text_center(draw, W / 2, y0 + 36, small, small_font, (235, 236, 240, 200))
+    else:
+        _text_center(draw, W / 2, y0 + 7 + (22 - size) / 2, big, big_font, rgb + (255,))
     if k < 1:
         layer.putalpha(layer.getchannel("A").point(lambda v: int(v * k)))
     frame.paste(layer, (0, 0), layer)

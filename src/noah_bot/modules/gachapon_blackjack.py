@@ -2,7 +2,7 @@
 
 - Seis barajas, se barajan en cada mano.
 - El crupier pide hasta 17 y se planta en cualquier 17.
-- Blackjack de salida (as y figura o 10) paga 6:5; ganar paga ×1,9 (la apuesta y un 90 % más);
+- Ganar paga ×1,9 (la apuesta y un 90 % más), también con blackjack de salida (as y figura o 10);
   empatar devuelve la apuesta. Así la banca se queda de media un 7-10 % de lo apostado.
 - Doblar: solo con las dos primeras cartas; dobla la apuesta, recibes una carta y te plantas.
 - Sin dividir ni seguro, para que sea rápido.
@@ -18,7 +18,7 @@ SUITS = ("s", "h", "d", "c")  # picas, corazones, diamantes, tréboles
 DECKS = 6
 DEALER_STANDS = 17
 WIN_PROFIT = 0.9  # ganar: te llevas la apuesta y esto por cada ec apostado
-NATURAL_PROFIT = 1.2  # blackjack de salida (6:5)
+NATURAL_PROFIT = WIN_PROFIT  # blackjack de salida: también ×1,9
 
 
 def _profit(bet: int, k: float) -> int:

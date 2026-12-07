@@ -138,14 +138,21 @@ class AnimationCache:
     # -- animaciones concretas -----------------------------------------------
 
     def _reel_job(self, cfg: dict[str, Any], reward: dict[str, Any], boost: dict[str, Any] | None = None,
-                  shift: int = 0, mult: int = 1) -> tuple[str, Render, int]:
+                  shift: int = 0, mult: int = 1, reveal: dict[str, Any] | None = None) -> tuple[str, Render, int]:
         key = f"cinta{reward['id']}"
         if boost is not None:
             key = f"cinta-boost{shift}-{reward['id']}"
         if mult > 1:
             key = f"{key}-x{mult}"
-        render = functools.partial(anim.render_roulette, cfg, reward, boost=boost, shift=shift, mult=mult)
-        return key, render, REEL_VARIANTS
+        variants = REEL_VARIANTS
+        if reveal is not None:
+            # Objeto: la carta se da la vuelta y enseña cuál es. Una animación por objeto
+            # (la primera vez se dibuja en el momento; luego sale de la caché).
+            image = reveal.get("image")
+            key += "-obj" + _short(f"{reveal['id']}|{reveal['name']}|{reveal.get('set', '')}" + (hashlib.sha1(image).hexdigest() if image else ""))
+            variants = 1
+        render = functools.partial(anim.render_roulette, cfg, reward, boost=boost, shift=shift, mult=mult, reveal=reveal)
+        return key, render, variants
 
     def _star_job(self, cfg: dict[str, Any], rarity_id: str, name: str, image: bytes | None = None) -> tuple[str, Render, int]:
         key = f"estrella-{rarity_id}-{_short(name + (hashlib.sha1(image).hexdigest() if image else ''))}"
@@ -157,8 +164,9 @@ class AnimationCache:
         return f"moneda10-{int(won)}", functools.partial(anim.render_coin, won, "0", high_label="×10"), 1
 
     async def reel(self, guild_id: int, cfg: dict[str, Any], reward: dict[str, Any], *,
-                   boost: dict[str, Any] | None = None, shift: int = 0, mult: int = 1) -> anim.Animation:
-        key, render, variants = self._reel_job(cfg, reward, boost, shift, mult)
+                   boost: dict[str, Any] | None = None, shift: int = 0, mult: int = 1,
+                   reveal: dict[str, Any] | None = None) -> anim.Animation:
+        key, render, variants = self._reel_job(cfg, reward, boost, shift, mult, reveal)
         return await self._get(str(guild_id), self.signature(cfg), key, render, variants)
 
     async def star(self, guild_id: int, cfg: dict[str, Any], rarity_id: str, name: str, image: bytes | None = None) -> anim.Animation:
