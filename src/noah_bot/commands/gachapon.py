@@ -1475,35 +1475,39 @@ def _often(chance: float) -> str:
 
 
 # Novedades del nachapon, de la más nueva a la más vieja. Resumido: lo que nota quien juega.
-CHANGELOG: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("Diciembre · ajustes", (
-        "🚀 **Boosted ×5**: con 5 Boosted Tickets o más, gástalos de golpe.",
-        "🃏 Blackjack de salida también paga **×1,9**.",
-        "🎞️ En la cinta, si toca un objeto la carta se da la vuelta y lo enseña.",
-        "👤 El perfil se abre en el propio banner, con **Volver**. 🔋 Nuevo icono de recarga.",
+# Tipos: feature (algo nuevo), change (cambia cómo funciona), balance (pagos y precios), fix (arreglo).
+CHANGELOG: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
+    ("v1.3 · 7 dic 2026", (
+        ("feature", "Boosted ×5: con 5 Boosted Tickets o más se pueden gastar de golpe."),
+        ("feature", "En la cinta, la casilla de un objeto se da la vuelta y muestra cuál es."),
+        ("change", "El perfil se abre dentro del banner, con botón para volver. Nueva sección de novedades."),
+        ("balance", "El blackjack de salida paga ×1,9, igual que una mano ganada."),
+        ("fix", "El aviso de recarga ya no aparece antes de que se resuelva la apuesta."),
+        ("fix", "Las etiquetas generadas muestran el nombre completo del usuario."),
     )),
-    ("Diciembre · casino completo", (
-        "🃏 Llega el **Blackjack** y las tiradas **×5** en cinta y gacha.",
-        "◆ **Objetos coleccionables** y etiquetas hechas con gente del servidor.",
-        "🎲 Varias personas pueden jugar a la vez, cada una en su mesa.",
+    ("v1.2 · 3 dic 2026", (
+        ("feature", "Blackjack, tiradas ×5 en cinta y gacha, objetos coleccionables y etiquetas del servidor."),
+        ("feature", "Partidas simultáneas: cada jugador tiene su propia mesa."),
+        ("change", "Animaciones más rápidas y ligeras; el saldo se actualiza al terminar la animación."),
+        ("balance", "Ajuste de pagos del blackjack y de las recompensas diarias."),
     )),
-    ("Recompensas y temporadas", (
-        "🎯 Misiones diarias, rachas semanales e hitos que se canjean en el perfil.",
-        "🌅 Temporadas: el día que empieza una, premio por jugar.",
+    ("v1.1 · 2 dic 2026", (
+        ("feature", "Recompensas: misiones diarias, rachas semanales e hitos, canjeables desde el perfil."),
+        ("feature", "Temporadas con recompensa el día de inicio."),
     )),
-    ("Noviembre · el comienzo", (
-        "🪙 Ecos que se ganan en voz, **Ruleta**, **Cinta** y **Gacha** en un banner compartido.",
-        "🎨 Perfiles personalizables, compras libres e historial de resultados.",
+    ("v1.0 · 30 nov 2026", (
+        ("feature", "Lanzamiento: ecos por tiempo en voz, ruleta, cinta y gacha en un banner compartido."),
+        ("feature", "Perfiles personalizables, compras e historial de resultados."),
     )),
 )
 
 
 def build_changelog_view() -> discord.ui.LayoutView:
     box = discord.ui.Container(accent_color=BLURPLE)
-    box.add_item(discord.ui.TextDisplay("## 📰 Novedades del nachapon"))
-    for index, (title, items) in enumerate(CHANGELOG):
+    box.add_item(discord.ui.TextDisplay("## Novedades del nachapon"))
+    for index, (version, items) in enumerate(CHANGELOG):
         _gap(box, line=index == 0)
-        box.add_item(discord.ui.TextDisplay(f"**{title}**\n" + "\n".join(f"- {item}" for item in items)))
+        box.add_item(discord.ui.TextDisplay(f"**{version}**\n" + "\n".join(f"`{kind}` {text}" for kind, text in items)))
     view = discord.ui.LayoutView(timeout=None)
     view.add_item(box)
     return view
