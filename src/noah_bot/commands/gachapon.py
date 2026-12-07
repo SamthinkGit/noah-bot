@@ -387,9 +387,9 @@ def build_banner_view(guild: discord.Guild, store: gp.GachaponStore, session: Se
         ])
         boosted = int(user.get("x_tokens", 0))
         if boosted >= gp.MULTI_MAX:
-            tail.insert(0, _button("ticket", f"🚀 Boosted ×{gp.MULTI_MAX}", GREY_BUTTON, arg="x5"))
+            tail.insert(0, _button("ticket", f"Boosted Ticket ×{gp.MULTI_MAX}", GREY_BUTTON, arg="x5"))
         if boosted:
-            tail.insert(0, _button("ticket", f"🚀 Boosted Ticket ×{gp.TICKET_MULT}", GREY_BUTTON))
+            tail.insert(0, _button("ticket", "Boosted Ticket", GREY_BUTTON))
         rows.append(tail)
     else:
         tokens = user["g_tokens"]
@@ -863,7 +863,7 @@ def _roulette_result_text(cfg: dict[str, Any], roll: dict[str, Any], pity_added:
     if kind == "don":
         lines.append(f"-# Cobras {cfg['spin_price']} ec o lanzas la moneda: cara, **Boosted Ticket** (tu próxima tirada ×{gp.TICKET_MULT}); cruz, nada.")
     elif kind == "ticket":
-        lines.append(f"-# Tu próxima tirada con él vale ×{gp.TICKET_MULT}. Úsalo con el botón 🚀.")
+        lines.append(f"-# Tu próxima tirada con él vale ×{gp.TICKET_MULT}. Úsalo con el botón **Boosted Ticket**.")
     elif kind == "recharge":
         lines.append(f"-# Úsala cuando tengas menos de {gp.RECHARGE_BELOW} ec: te da {gp.RECHARGE_AMOUNT} ec (botón 🔋 o `.nachapon recarga`).")
     elif kind == "object" and given.get("object") and given["new"]:
@@ -1009,7 +1009,7 @@ async def _spin_multi(interaction: discord.Interaction, message: discord.Message
         animation = await anim_cache.render_now(render, cfg, rolls, _reel_summary(cfg, rolls), "")
         await _play(interaction, message, session, animation, "cinta.gif")
         session.double = sum(1 for roll in rolls if roll["reward"]["kind"] == "don")
-        head = f"**🚀 Boosted ×{count}** · todo ×{gp.TICKET_MULT}" if boosted else f"**Tirada ×{count}**"
+        head = f"**🚀 Boosted Ticket ×{count}** · todo ×{gp.TICKET_MULT}" if boosted else f"**Tirada ×{count}**"
         lines = [head] + [_roulette_line(cfg, roll) for roll in rolls]
         if session.double:
             lines.append(f"-# {_plural(session.double, 'premio', 'premios')} de **{gp.TICKET_MULT} o nada**: cobra {cfg['spin_price']} ec o lanza la moneda (Boosted Ticket o nada).")
@@ -1478,7 +1478,7 @@ def _often(chance: float) -> str:
 # Tipos: feature (algo nuevo), change (cambia cómo funciona), balance (pagos y precios), fix (arreglo).
 CHANGELOG: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     ("v1.3 · 7 dic 2026", (
-        ("feature", "Boosted ×5: con 5 Boosted Tickets o más se pueden gastar de golpe."),
+        ("feature", "Boosted Ticket ×5: con 5 Boosted Tickets o más se pueden gastar de golpe."),
         ("feature", "En la cinta, la casilla de un objeto se da la vuelta y muestra cuál es."),
         ("change", "El perfil se abre dentro del banner, con botón para volver. Nueva sección de novedades."),
         ("balance", "El blackjack de salida paga ×1,9, igual que una mano ganada."),
