@@ -643,7 +643,7 @@ async def on_banner_button(interaction: discord.Interaction, action: str, arg: s
     if action == "back":
         if (session.mode == "profile" and session.player_id != user.id and _turn_left(session) > 0
                 and not _is_admin(user)):
-            await _ephemeral(interaction, "Es el perfil de otra persona: el banner vuelve solo en un momento.")
+            await _ephemeral(interaction, "Es el perfil de otra persona. Si no lo usa en un rato, podrás volver tú.")
             return
         await interaction.response.defer()
         if session.mode == "profile":
@@ -3919,7 +3919,8 @@ def register_gachapon_commands(bot: commands.Bot, noah_group: commands.Group) ->
         # Turnos abandonados: vuelve el banner.
         now = time.monotonic()
         for message_id, session in list(SESSIONS.items()):
-            if session.mode == "idle" or session.busy or now - session.touched < TURN_IDLE_SECONDS:
+            # El perfil abierto en el banner no se cierra solo: se queda hasta que alguien pulsa «Volver».
+            if session.mode in ("idle", "profile") or session.busy or now - session.touched < TURN_IDLE_SECONDS:
                 continue
             guild = bot.get_guild(session.guild_id)
             channel = guild.get_channel(session.channel_id) if guild else None
