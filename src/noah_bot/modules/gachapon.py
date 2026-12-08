@@ -58,7 +58,7 @@ MAX_BANNERS = 12  # banners por servidor que se mantienen al día
 MAX_RARITIES = 8
 MAX_REWARDS = 25  # límite de opciones de un desplegable de Discord
 DEST_ID = "dest"
-CONFIG_VERSION = 6  # 6: cinta nueva (boost, 10 o nada, recargas…), objetos y etiquetas
+CONFIG_VERSION = 7  # 6: cinta nueva (boost, 10 o nada, recargas…), objetos y etiquetas · 7: la cinta da tiradas de gacha en vez de pity
 MULTI_MAX = 5  # tiradas de golpe con «Tirar ×5»
 TICKET_MULT = 10  # el Boosted Ticket multiplica por esto lo que toque en la cinta
 RECHARGE_AMOUNT = 20  # ecos de una recarga de emergencia
@@ -170,7 +170,7 @@ def _default_cosmetics() -> list[dict[str, Any]]:
         {"id": cid, "slot": slot, "name": name, "rarity": rarity_id, "value": value, "default": default, "gacha": not default, "custom": False}
         for cid, slot, name, rarity_id, value, default in _DEFAULT_COSMETICS
     ]
-REWARD_KINDS = ("coins", "spins", "gacha", "don", "item", "pity", "recharge", "object", "ticket", "boost")
+REWARD_KINDS = ("coins", "spins", "gacha", "don", "item", "pity", "recharge", "object", "ticket", "boost")  # «pity»: solo configs viejas
 OPEN_STATES = ("open", "review", "frozen")
 
 
@@ -219,7 +219,7 @@ def _default_config() -> dict[str, Any]:
 
 def _default_roulette() -> list[dict[str, Any]]:
     """Cinta a 3 ec: de media devuelve ~2,7 ec por tirada (sin contar recargas ni objetos)
-    y nunca da 0. Hay de todo: ecos, tiradas, pity, recargas, objetos, el Boost (1 de cada
+    y nunca da 0. Hay de todo: ecos, tiradas de cinta y de gacha, recargas, objetos, el Boost (1 de cada
     20: empuja la cinta 1 o 2 casillas) y el 10 o nada (Boosted Ticket)."""
     return [
         {"id": 11, "kind": "coins", "mult": 0.34, "weight": 30, "rarity": "c"},  # 1 ec
@@ -236,8 +236,8 @@ def _default_roulette() -> list[dict[str, Any]]:
         {"id": 24, "kind": "spins", "n": 3, "weight": 0.4, "rarity": "e"},
         {"id": 19, "kind": "gacha", "n": 1, "weight": 0.5, "rarity": DEST_ID},
         {"id": 25, "kind": "gacha", "n": 2, "weight": 0.12, "rarity": DEST_ID},
-        {"id": 26, "kind": "pity", "n": 3, "weight": 3, "rarity": "c"},
-        {"id": 27, "kind": "pity", "n": 10, "weight": 0.8, "rarity": "e"},
+        {"id": 26, "kind": "gacha", "n": 3, "weight": 3, "rarity": "c"},  # antes +3 de pity
+        {"id": 27, "kind": "gacha", "n": 10, "weight": 0.8, "rarity": "e"},  # antes +10 de pity
         {"id": 28, "kind": "recharge", "n": 1, "weight": 1.6, "rarity": "r"},
         {"id": 29, "kind": "object", "weight": 1.5, "rarity": "c"},
         {"id": 30, "kind": "object", "weight": 0.6, "rarity": "r"},
@@ -251,7 +251,7 @@ def _default_roulette() -> list[dict[str, Any]]:
 # Cinta por defecto de la versión 5: si un servidor la sigue teniendo sin tocar, se cambia
 # por la nueva al cargar. Si la tocó, solo se le añaden los premios nuevos.
 _V5_ROULETTE_IDS = [11, 12, 13, 14, 15, 16, 17, 18, 19]
-_V6_NEW_KINDS = ("boost", "recharge", "ticket", "pity", "object")
+_V6_NEW_KINDS = ("boost", "recharge", "ticket", "object")
 
 
 # Ruleta por defecto de la versión 1 (tirada a 10 ec): si un servidor la sigue teniendo
@@ -295,6 +295,12 @@ def _migrate_config(cfg: dict[str, Any]) -> bool:
         cfg.setdefault("cosmetics", []).extend(c for c in _default_cosmetics() if c["id"] not in known)
         cfg.setdefault("objects", gobj.default_objects())
         cfg.setdefault("object_share", DEFAULT_OBJECT_SHARE)
+    if version < 7:
+        # La cinta ya no da pity: esas casillas dan las mismas tiradas de gacha (misma cantidad
+        # y probabilidad), para animar a tirar del gacha, que es donde se gana el pity.
+        for row in cfg.get("roulette", []):
+            if row.get("kind") == "pity":
+                row["kind"] = "gacha"
     cfg["version"] = CONFIG_VERSION
     return True
 

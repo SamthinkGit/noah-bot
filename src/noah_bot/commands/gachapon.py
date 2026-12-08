@@ -1477,6 +1477,10 @@ def _often(chance: float) -> str:
 # Novedades del nachapon, de la más nueva a la más vieja. Resumido: lo que nota quien juega.
 # Tipos: feature (algo nuevo), change (cambia cómo funciona), balance (pagos y precios), fix (arreglo).
 CHANGELOG: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
+    ("v1.4 · 8 dic 2026", (
+        ("balance", "La cinta ya no da pity: esas casillas dan tiradas de gacha (+3 y +10, misma probabilidad)."),
+        ("change", "Nada vuelve solo al banner: se sale con Salir o Volver."),
+    )),
     ("v1.3 · 7 dic 2026", (
         ("feature", "Boosted Ticket ×5: con 5 Boosted Tickets o más se pueden gastar de golpe."),
         ("feature", "En la cinta, la casilla de un objeto se da la vuelta y muestra cuál es."),
@@ -2641,7 +2645,7 @@ SECTIONS = (
     ("economia", "🪙 Ecos", "Ecos por hora y precios"),
 )
 KIND_LABELS = {
-    "coins": "Ecos", "spins": "Tiradas de cinta", "gacha": "Tiradas de gacha", "pity": "Pity del gacha",
+    "coins": "Ecos", "spins": "Tiradas de cinta", "gacha": "Tiradas de gacha",
     "recharge": "Recarga de emergencia", "object": "Objeto al azar", "ticket": "Boosted Ticket",
     "don": "10 o nada", "boost": "Boost (empuja 1 o 2)", "item": "Premio especial",
 }
