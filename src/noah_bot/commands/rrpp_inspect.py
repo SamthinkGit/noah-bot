@@ -16,7 +16,7 @@ from noah_bot.commands.presentations import find_presentation
 from noah_bot.commands.rrpp import RRPP_COLOR, is_rrpp_admin
 from noah_bot.modules.bot_context import get_bot_context
 from noah_bot.modules.inspect_card import Badge, CardData, Stat, render_card
-from noah_bot.modules.rrpp import CLAIM_ACCEPTED, RrppStore
+from noah_bot.modules.rrpp import RrppStore
 from noah_bot.modules.voice_social import format_duration
 
 _log = logging.getLogger(__name__)
@@ -50,17 +50,11 @@ DETAILS: dict[str, tuple[str, str, str]] = {
     "presentation": ("📝", "Presentación", "Texto completo e imagen"),
     "first": ("💬", "Primeros mensajes", "Desde el más antiguo, de 5 en 5"),
     "voice": ("🎧", "Voz", "Tiempo, nivel, medias y con quién coincide"),
-    "rrpp": ("🤝", "RRPP", "Quién le saludó, presentó y llevó al VC"),
     "server": ("🏷️", "Roles y servidor", "Verificación, roles, apodo y avisos"),
     "replies": ("🔗", "Con quién habla", "A quién responde en sus 100 primeros mensajes"),
 }
 # Detalles que solo ven los administradores.
 ADMIN_DETAILS = {"replies"}
-CLAIM_STEPS = (
-    ("greeting", "👋", "Saludo"),
-    ("presentation", "📝", "Presentación"),
-    ("vc", "🎧", "VC"),
-)
 
 _avatar_cache: dict[str, bytes] = {}
 _scan_cache: dict[tuple[int, int], tuple[float, list[dict[str, Any]], bool]] = {}
@@ -158,8 +152,6 @@ class Profile:
     presented: bool | None
     presentation_ref: tuple[int, int] | None
     is_rrpp: bool
-    claims: list[dict[str, Any]] = field(default_factory=list)
-    help_at: float | None = None
     voice_averages: dict[str, Any] | None = None
     voice_companions: list[tuple[str, int]] = field(default_factory=list)
 
@@ -196,8 +188,6 @@ def _load_profile(
         presented=presented,
         presentation_ref=presentations.get_presentation_message(guild.id, user.id),
         is_rrpp=member is not None and _is_rrpp(member, context.rrpp),
-        claims=context.rrpp.list_claims_about(guild.id, user.id),
-        help_at=context.rrpp.help_requested_at(guild.id, user.id),
         voice_averages=context.voice_social.averages(guild.id, user.id),
         voice_companions=[
             (_companion_name(guild, companion_id), seconds)
@@ -772,25 +762,6 @@ def _voice_text(profile: Profile) -> str:
     return _clip("\n".join(lines))
 
 
-def _rrpp_text(profile: Profile) -> str:
-    lines = ["### 🤝 RRPP"]
-    for claim_type, emoji, name in CLAIM_STEPS:
-        rrpps: list[str] = []
-        for claim in reversed(profile.claims):
-            if claim.get("type") != claim_type or claim.get("status") != CLAIM_ACCEPTED:
-                continue
-            mention = f"<@{claim.get('rrpp_id')}>"
-            if mention not in rrpps:
-                rrpps.append(mention)
-        lines.append(f"{emoji} **{name}:** {', '.join(rrpps) if rrpps else 'nadie todavía'}")
-
-    if profile.help_at is not None:
-        lines.append(f"📩 **Pidió ayuda:** sí, {_ts(profile.help_at, 'R')}")
-    else:
-        lines.append("📩 **Pidió ayuda:** no")
-    return "\n".join(lines)
-
-
 def _server_text(profile: Profile) -> str:
     member = profile.member
     user = profile.user
@@ -934,8 +905,6 @@ class InspectView(discord.ui.LayoutView):
             return items
         if self.detail == "voice":
             return [discord.ui.TextDisplay(_voice_text(profile))]
-        if self.detail == "rrpp":
-            return [discord.ui.TextDisplay(_rrpp_text(profile))]
         if self.detail == "replies":
             return [discord.ui.TextDisplay(_replies_text(await _reply_stats(self.bot, profile)))]
         return [discord.ui.TextDisplay(_server_text(profile))]

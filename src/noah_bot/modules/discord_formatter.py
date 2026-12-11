@@ -217,7 +217,7 @@ def build_quote_embed(
     user: discord.Member | discord.User,
     quoted_message: discord.Message,
 ) -> discord.Embed:
-    """Embed de cita usado por `.noah quote` y `.noah rrpp quote`."""
+    """Embed de cita usado por `.noah quote`."""
     return build_quote_text_embed(
         user,
         quoted_message.content,

@@ -19,7 +19,6 @@ from noah_bot.commands.monitor import register_monitor_commands
 from noah_bot.commands.presentations import register_presentations_commands
 from noah_bot.commands.rrpp import register_rrpp_commands
 from noah_bot.commands.rrpp_inspect import register_rrpp_inspect_commands
-from noah_bot.commands.rrpp_points import register_rrpp_points_commands
 from noah_bot.commands.spotify import register_spotify_commands
 from noah_bot.commands.sports import register_sports_commands
 from noah_bot.commands.stickers import register_stickers_commands
@@ -740,7 +739,6 @@ def register_noah_commands(bot: commands.Bot) -> None:
     register_presentations_commands(bot, noah)
     register_guard_commands(bot, noah)
     rrpp_group = register_rrpp_commands(bot, noah)
-    register_rrpp_points_commands(bot, rrpp_group)
     register_rrpp_inspect_commands(bot, rrpp_group)
     register_confess_commands(bot, noah)
     register_billboard_commands(bot, noah)

@@ -8,13 +8,13 @@ from discord.ext import commands
 from noah_bot.commands.presentations import build_presentation_embed, find_presentation
 from noah_bot.commands.rrpp import RRPP_COLOR, clip_lines, is_rrpp_admin
 from noah_bot.modules.bot_context import get_bot_context
-from noah_bot.modules.rrpp import (
+from noah_bot.modules.rrpp import RrppStore
+from noah_bot.modules.rrpp_points_store import (  # archivado: archive/modules
     CLAIM_ACCEPTED,
     CLAIM_POINTS,
     CLAIM_REJECTED,
     HELP_BONUS_POINTS,
     POINTS_PER_LEVEL,
-    RrppStore,
     level_for_points,
 )
 

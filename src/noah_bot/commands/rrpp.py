@@ -6,7 +6,6 @@ from discord.ext import commands
 
 from noah_bot.commands.presentations import build_presentation_embed, find_presentation
 from noah_bot.modules.bot_context import get_bot_context
-from noah_bot.modules.discord_formatter import build_quote_embed
 from noah_bot.modules.rrpp import RrppStore
 from noah_bot.modules.help_ui import HelpEntry, HelpModule, HelpSection, register_help, send_help
 
@@ -14,12 +13,6 @@ from noah_bot.modules.help_ui import HelpEntry, HelpModule, HelpSection, registe
 SELECT_LIMIT = 25
 FIELD_LIMIT = 1024
 RRPP_COLOR = discord.Color.from_rgb(235, 69, 158)
-# Canales extra del sistema de puntos: (clave en el store, nombre, placeholder).
-EXTRA_CHANNELS = (
-    ("levels", "Canal de niveles", "Canal privado de subidas de nivel"),
-    ("logs", "Canal de logs", "Canal de logs de claims (admin)"),
-    ("spam", "Canal de claims", "Canal RRPP-spam de formularios"),
-)
 
 
 def is_rrpp_admin(member: discord.abc.User) -> bool:
@@ -75,35 +68,25 @@ HELP = register_help(
         key="rrpp",
         emoji="🤝",
         name="RRPP",
-        summary="Avisos y puntos para los RRPP",
+        summary="Fichas y avisos para los RRPP",
         description=(
-            "Los RRPP reciben avisos cuando alguien reacciona a una cita RRPP y ganan puntos por "
-            "saludar, conseguir presentaciones y llevar gente al VC."
+            "Los RRPP pueden inspeccionar a cualquier miembro y reciben un aviso cuando "
+            "alguien reacciona a una cita RRPP."
         ),
         sections=(
-            HelpSection(
-                "Puntos",
-                (
-                    HelpEntry(".noah rrpp guide", "Cómo funcionan los puntos y los niveles."),
-                    HelpEntry(".noah rrpp claim · .nrc", "Reclama puntos. Para un saludo, respondiendo a tu propio mensaje."),
-                    HelpEntry(".noah rrpp summary [@user]", "Nivel, puntos y últimos claims."),
-                    HelpEntry(".noah rrpp top", "Ranking de niveles."),
-                ),
-            ),
             HelpSection(
                 "Fichas",
                 (
                     HelpEntry(
                         ".noah rrpp inspect [@user]",
-                        "Cuenta, verificación, presentación, primeros mensajes, voz y RRPP. 👤 Buscar elige a quién.",
+                        "Cuenta, verificación, presentación, primeros mensajes y voz. 👤 Buscar elige a quién.",
                     ),
                 ),
             ),
             HelpSection(
                 "Admin",
                 (
-                    HelpEntry(".noah rrpp config", "Rol RRPP, miembros, emoji, mensajes activos y canales."),
-                    HelpEntry(".noah rrpp quote <@user>", "Respondiendo a un mensaje: lo cita y añade la reacción RRPP."),
+                    HelpEntry(".noah rrpp config", "Rol RRPP, miembros, canal de avisos y citas activas."),
                 ),
                 staff=True,
             ),
@@ -121,8 +104,8 @@ def _build_panel_embed(guild: discord.Guild, store: RrppStore) -> discord.Embed:
     embed = discord.Embed(
         title="Panel RRPP",
         description=(
-            "Elige el rol RRPP y quién es RRPP. El selector de miembros da o quita el "
-            "rol (marca la lista completa). Los canales se configuran en **Canales**."
+            "Elige el rol RRPP, quién es RRPP y el canal donde llegan los avisos. "
+            "El selector de miembros da o quita el rol (marca la lista completa)."
         ),
         color=RRPP_COLOR,
     )
@@ -136,15 +119,6 @@ def _build_panel_embed(guild: discord.Guild, store: RrppStore) -> discord.Embed:
         value=channel.mention if channel is not None else "Sin configurar",
         inline=True,
     )
-    embed.add_field(name="Emoji", value=store.get_emoji(guild.id), inline=True)
-    for key, name, _ in EXTRA_CHANNELS:
-        extra_id = store.get_named_channel_id(guild.id, key)
-        extra = guild.get_channel(extra_id) if extra_id is not None else None
-        embed.add_field(
-            name=name,
-            value=extra.mention if extra is not None else "Sin configurar",
-            inline=True,
-        )
 
     if role is not None:
         members = sorted(role.members, key=lambda member: member.display_name.casefold())
@@ -168,11 +142,11 @@ def _build_panel_embed(guild: discord.Guild, store: RrppStore) -> discord.Embed:
             f"<t:{created_at}:d> · {payload.get('emoji')} `{count}` avisos"
         )
     embed.add_field(
-        name=f"Mensajes activos ({len(message_lines)})",
-        value=clip_lines(message_lines, "Ninguno. Usa `.noah rrpp quote <@user>`."),
+        name=f"Citas activas ({len(message_lines)})",
+        value=clip_lines(message_lines, "Ninguna."),
         inline=False,
     )
-    embed.set_footer(text="Cambiar el emoji solo afecta a los mensajes nuevos.")
+    embed.set_footer(text="Reaccionar a una cita activa avisa a los RRPP en el canal de avisos.")
     return embed
 
 
@@ -231,70 +205,24 @@ async def _build_notice(
     return content, embeds
 
 
-class RrppEmojiModal(discord.ui.Modal, title="Emoji de la reacción RRPP"):
-    def __init__(self, panel: "RrppPanelView") -> None:
-        super().__init__()
-        self.panel = panel
-        self.emoji_input = discord.ui.TextInput(
-            label="Emoji (Unicode o emoji del servidor)",
-            placeholder="📩  ·  :nombre_emoji:  ·  <:nombre:id>",
-            default=panel.store.get_emoji(panel.guild.id),
-            max_length=100,
-        )
-        self.add_item(self.emoji_input)
-
-    def _resolve(self, raw: str) -> str:
-        raw = raw.strip()
-        name = raw.strip(":")
-        custom = discord.utils.get(self.panel.guild.emojis, name=name)
-        if custom is not None:
-            return str(custom)
-        return raw
-
-    async def on_submit(self, interaction: discord.Interaction) -> None:
-        emoji = self._resolve(self.emoji_input.value)
-        message = self.panel.message or interaction.message
-        try:
-            if message is None:
-                raise discord.HTTPException
-            await message.add_reaction(emoji)
-            with suppress(discord.HTTPException):
-                await message.remove_reaction(emoji, self.panel.guild.me)
-        except (discord.HTTPException, TypeError):
-            await interaction.response.send_message(
-                f"❌ No puedo usar `{emoji}` como reacción. Usa un emoji Unicode o uno de este servidor.",
-                ephemeral=True,
-            )
-            return
-
-        self.panel.store.set_emoji(self.panel.guild.id, emoji)
-        await self.panel.refresh(interaction)
-
-
 class RrppPanelView(discord.ui.View):
     def __init__(
         self,
         bot: commands.Bot,
         guild: discord.Guild,
         author_id: int,
-        page: str = "general",
     ) -> None:
         super().__init__(timeout=300)
         self.bot = bot
         self.guild = guild
         self.author_id = author_id
-        self.page = page
         self.store = get_bot_context(bot).rrpp
         self.message: discord.Message | None = None
 
         role_id = self.store.get_role_id(guild.id)
         self.role = guild.get_role(role_id) if role_id is not None else None
         self.shown_member_ids: set[int] = set()
-
-        if page == "channels":
-            self._add_channel_items()
-        else:
-            self._add_general_items()
+        self._add_items()
 
     def _add_button(self, label: str, callback: Any) -> None:
         button = discord.ui.Button(label=label, style=discord.ButtonStyle.secondary, row=4)
@@ -320,32 +248,7 @@ class RrppPanelView(discord.ui.View):
         select.callback = _on_select
         self.add_item(select)
 
-    def _add_channel_items(self) -> None:
-        self._add_channel_select(
-            self.store.get_channel_id(self.guild.id),
-            "Canal oculto de avisos",
-            0,
-            self._on_channel,
-        )
-        for row, (key, _, placeholder) in enumerate(EXTRA_CHANNELS, start=1):
-
-            async def _on_extra(
-                interaction: discord.Interaction, channel_id: int, key: str = key
-            ) -> None:
-                self.store.set_named_channel(self.guild.id, key, channel_id)
-                await self.refresh(interaction)
-
-            self._add_channel_select(
-                self.store.get_named_channel_id(self.guild.id, key),
-                placeholder,
-                row,
-                _on_extra,
-            )
-
-        self._add_button("Volver", self._show_general)
-        self._add_button("Cerrar", self._close)
-
-    def _add_general_items(self) -> None:
+    def _add_items(self) -> None:
         guild = self.guild
         self.role_select = discord.ui.RoleSelect(
             placeholder="Rol RRPP",
@@ -373,6 +276,10 @@ class RrppPanelView(discord.ui.View):
             self.member_select.callback = self._on_members
             self.add_item(self.member_select)
 
+        self._add_channel_select(
+            self.store.get_channel_id(guild.id), "Canal oculto de avisos", 2, self._on_channel
+        )
+
         messages = self.store.list_messages(guild.id)[:SELECT_LIMIT]
         if messages:
             options: list[discord.SelectOption] = []
@@ -391,17 +298,15 @@ class RrppPanelView(discord.ui.View):
                     )
                 )
             self.message_select = discord.ui.Select(
-                placeholder="Desactivar un mensaje RRPP",
+                placeholder="Desactivar una cita RRPP",
                 min_values=1,
                 max_values=1,
                 options=options,
-                row=2,
+                row=3,
             )
             self.message_select.callback = self._on_message_disable
             self.add_item(self.message_select)
 
-        self._add_button("Emoji", self._open_emoji)
-        self._add_button("Canales", self._show_channels)
         self._add_button("Cerrar", self._close)
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
@@ -413,8 +318,8 @@ class RrppPanelView(discord.ui.View):
             return False
         return True
 
-    async def refresh(self, interaction: discord.Interaction, page: str | None = None) -> None:
-        view = RrppPanelView(self.bot, self.guild, self.author_id, page or self.page)
+    async def refresh(self, interaction: discord.Interaction) -> None:
+        view = RrppPanelView(self.bot, self.guild, self.author_id)
         view.message = self.message
         self.stop()
         embed = _build_panel_embed(self.guild, self.store)
@@ -495,15 +400,6 @@ class RrppPanelView(discord.ui.View):
                     await message.remove_reaction(record.get("emoji"), self.guild.me)
 
         await self.refresh(interaction)
-
-    async def _open_emoji(self, interaction: discord.Interaction) -> None:
-        await interaction.response.send_modal(RrppEmojiModal(self))
-
-    async def _show_channels(self, interaction: discord.Interaction) -> None:
-        await self.refresh(interaction, "channels")
-
-    async def _show_general(self, interaction: discord.Interaction) -> None:
-        await self.refresh(interaction, "general")
 
     async def _close(self, interaction: discord.Interaction) -> None:
         self.stop()
@@ -588,67 +484,5 @@ def register_rrpp_commands(bot: commands.Bot, noah_group: commands.Group) -> com
         view = RrppPanelView(ctx.bot, ctx.guild, ctx.author.id)
         store = get_bot_context(ctx.bot).rrpp
         view.message = await ctx.send(embed=_build_panel_embed(ctx.guild, store), view=view)
-
-    @rrpp.command()
-    async def quote(
-        ctx: commands.Context, user: discord.Member | discord.User | None = None
-    ) -> None:
-        if not await _check_admin(ctx):
-            return
-
-        store = get_bot_context(ctx.bot).rrpp
-        role_id = store.get_role_id(ctx.guild.id)
-        channel_id = store.get_channel_id(ctx.guild.id)
-        if (
-            role_id is None
-            or ctx.guild.get_role(role_id) is None
-            or channel_id is None
-            or ctx.guild.get_channel(channel_id) is None
-        ):
-            await ctx.send("❌ Primero configura el rol y el canal RRPP con `.noah rrpp config`.")
-            return
-
-        if user is None:
-            await ctx.send("❌ Usa `.noah rrpp quote <user>` respondiendo a un mensaje.")
-            return
-
-        if not ctx.message.reference:
-            await ctx.send("❌ Tienes que responder a un mensaje para citarlo.")
-            return
-
-        try:
-            replied_msg = await ctx.channel.fetch_message(ctx.message.reference.message_id)
-        except discord.NotFound:
-            await ctx.send("❌ No encuentro el mensaje original.")
-            return
-
-        if not replied_msg.content.strip():
-            await ctx.send("❌ El mensaje no tiene texto que citar.")
-            return
-
-        emoji = store.get_emoji(ctx.guild.id)
-        sent_message = await ctx.send(embed=build_quote_embed(user, replied_msg))
-
-        try:
-            await sent_message.add_reaction(emoji)
-        except discord.HTTPException:
-            with suppress(discord.HTTPException):
-                await sent_message.delete()
-            await ctx.send(
-                f"❌ No puedo reaccionar con {emoji}. Cambia el emoji en `.noah rrpp config`."
-            )
-            return
-
-        store.add_message(ctx.guild.id, ctx.channel.id, sent_message.id, user.id, emoji)
-
-        with suppress(discord.Forbidden, discord.NotFound, discord.HTTPException):
-            await ctx.message.delete()
-        with suppress(discord.Forbidden, discord.NotFound, discord.HTTPException):
-            await replied_msg.delete()
-
-    @quote.error
-    async def _rrpp_quote_error(ctx: commands.Context, error: commands.CommandError) -> None:
-        if isinstance(error, (commands.MemberNotFound, commands.UserNotFound)):
-            await ctx.send(f"❌ {error}")
 
     return rrpp
