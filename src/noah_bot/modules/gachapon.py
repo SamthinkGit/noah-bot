@@ -593,7 +593,7 @@ def roulette_label(cfg: dict[str, Any], reward: dict[str, Any]) -> str:
     if kind == "recharge":
         return "SOS"
     if kind == "ticket":
-        return "×10"
+        return "BOOSTED"  # no «×10»: se confundiría con el 10 o nada
     if kind == "object":
         return "◆"
     return "?"
@@ -989,15 +989,19 @@ class GachaponStore:
             self._save()
             return None
 
-    def claim_free_spin(self, guild_id: int, user_id: int) -> bool:
-        """La primera tirada de ruleta del día es gratis."""
+    def has_free_spin(self, guild_id: int, user_id: int) -> bool:
+        """La primera tirada de cinta del día es gratis (aparte de las que tengas)."""
+        with self._lock:
+            return self._user(guild_id, user_id)["free_day"] != today_key()
+
+    def take_free_spin(self, guild_id: int, user_id: int) -> bool:
+        """Gasta la tirada gratis de hoy si queda. No toca las tiradas compradas."""
         with self._lock:
             user = self._user(guild_id, user_id)
             today = today_key()
             if user["free_day"] == today:
                 return False
             user["free_day"] = today
-            user["r_tokens"] += 1
             self._save()
             return True
 

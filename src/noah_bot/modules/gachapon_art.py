@@ -413,7 +413,11 @@ def _tile(label: str, caption: str, rgb: tuple[int, int, int], hot: bool, star: 
         if label:
             _text_center(draw, cx, pad + 56, label, _font(15), rgb)
     else:
-        font = _font(21 if len(label) > 3 else 27)
+        size = 21 if len(label) > 3 else 27
+        font = _font(size)
+        while size > 12 and ImageDraw.Draw(image).textlength(label, font=font) > TW - 12:  # «BOOSTED» cabe entero
+            size -= 1
+            font = _font(size)
         text = Image.new("RGBA", image.size, (0, 0, 0, 0))
         _text_center(ImageDraw.Draw(text), cx, pad + 26, label, font, rgb + (255,))
         if hot:
