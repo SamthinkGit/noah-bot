@@ -1127,7 +1127,7 @@ def _noah_ai_text(ctx: ToolContext) -> str:
         "- Con el botón «Configurar mi Noah» cada uno elige la longitud de las respuestas, un estilo propio (pseudoprompt) y si quiere ver el razonamiento.",
         "- Mientras trabaja se ven las herramientas que usa (● Leyendo #canal…) y su razonamiento en una cajita desplegable; la respuesta llega como mensaje normal.",
         "- Si alguien intenta sacar información restringida o manipular a Noah, primero recibe un aviso; si insiste, el chat se cierra y se avisa al staff.",
-        "- Las confesiones son totalmente anónimas: el bot no guarda quién las escribe.",
+        "- Las confesiones se publican sin el nombre del autor, pero el dueño del bot puede revisar quién envió cada una. Noah AI no tiene acceso a ese dato.",
         f"- Temas permitidos ahora: {', '.join(enabled) or 'ninguno'}." + (f" Desactivados por el staff: {', '.join(disabled)}." if disabled else ""),
         "- Los niveles de voz no se comentan en Noah AI.",
         f"- Este usuario lleva {used} preguntas hoy. Sus preferencias: longitud {LENGTHS[prefs['length']]}, razonamiento {'visible' if prefs['show_reasoning'] else 'oculto'}"
@@ -1144,7 +1144,7 @@ def _data_text(ctx: ToolContext) -> str:
     guild_id = ctx.guild.id
     lines = ["Datos generales (no sensibles) que guarda Noah:"]
     with suppress(Exception):
-        lines.append(f"- Confesiones publicadas: {context.confessions.get_count(guild_id)} (sin autor guardado).")
+        lines.append(f"- Confesiones publicadas: {context.confessions.get_count(guild_id)} (se publican sin autor; solo el dueño del bot puede revisarlo).")
     with suppress(Exception):
         if context.presentations.get_channel_id(guild_id) is not None:
             lines.append(f"- Personas que se han presentado: {context.presentations.completed_count(guild_id)}.")

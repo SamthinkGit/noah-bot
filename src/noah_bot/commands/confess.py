@@ -13,6 +13,8 @@ PANEL_BUTTON_ID = "noah:confess:open"
 CONFESSION_LIMIT = 2000
 DESCRIPTION_LIMIT = 4096
 PROMPT_TIMEOUT = 60
+WHO_LIST_SIZE = 10
+WHO_EXCERPT_LIMIT = 150
 PANEL_STICKY_REPOST_DELAY = 2.0
 PANEL_STICKY_NOTICE_DELETE_AFTER = 8
 PANEL_STICKY_HISTORY_LOOKUP = 10
@@ -120,7 +122,7 @@ class ConfessionModal(discord.ui.Modal, title="Confesión anónima"):
     confession = discord.ui.TextInput(
         label="Tu confesión",
         style=discord.TextStyle.paragraph,
-        placeholder="Nadie sabrá que la has escrito tú, ni siquiera los admins.",
+        placeholder="Se publica sin tu nombre. Solo el dueño del bot puede ver quién la envía.",
         min_length=1,
         max_length=CONFESSION_LIMIT,
     )
@@ -174,6 +176,7 @@ class ConfessionModal(discord.ui.Modal, title="Confesión anónima"):
         except Exception:
             store.give_back_daily(guild.id, interaction.user.id)
             raise
+        store.set_author(guild.id, number, interaction.user.id, channel.id, sent.id)
 
         remaining = ""
         if limit is not None:
@@ -251,7 +254,7 @@ def _build_panel_embed() -> discord.Embed:
         title="Confesiones anónimas",
         description=(
             "Usa este botón para escribir tu confesión. "
-            "El bot no guarda quién la ha enviado. <3"
+            "Se publica sin tu nombre; solo el dueño del bot puede ver quién la envía. <3"
         ),
         color=CONFESS_COLOR,
     )
@@ -262,11 +265,10 @@ HELP = register_help(
         key="confess",
         emoji="🤫",
         name="Confesiones",
-        summary="Confesiones totalmente anónimas",
+        summary="Confesiones publicadas sin tu nombre",
         description=(
             "Se escriben en un formulario privado y se publican sin ningún dato del autor. "
-            "El bot no guarda qué confesión es de quién: solo cuántas lleva hoy cada persona, "
-            "para el límite por persona."
+            "Solo el dueño del bot puede revisar quién envió cada una."
         ),
         sections=(
             HelpSection(
@@ -294,6 +296,10 @@ HELP = register_help(
                     HelpEntry(
                         ".noah confess limit [número / off]",
                         "Máximo de confesiones que puede enviar cada persona al día. No hay límite total. Sin número, enseña el actual.",
+                    ),
+                    HelpEntry(
+                        ".noah confess who [número]",
+                        f"Solo el dueño del bot: recibe por MD quién envió esa confesión, o las {WHO_LIST_SIZE} últimas sin número.",
                     ),
                 ),
                 staff=True,
@@ -350,6 +356,63 @@ def _build_config_embed(guild: discord.Guild, store: ConfessionsStore) -> discor
             )
         if problem is not None:
             embed.add_field(name="⚠️ Problema", value=problem, inline=False)
+    return embed
+
+
+async def _refresh_panel_text(bot: commands.Bot, guild_id: int) -> None:
+    """Actualiza el texto del panel ya publicado si es de una versión anterior."""
+    guild = bot.get_guild(guild_id)
+    channel_id, message_id = get_bot_context(bot).confessions.get_panel(guild_id)
+    channel = guild.get_channel(channel_id) if guild is not None and channel_id is not None else None
+    if not isinstance(channel, discord.TextChannel) or message_id is None:
+        return
+
+    embed = _build_panel_embed()
+    with suppress(discord.HTTPException):
+        message = await channel.fetch_message(message_id)
+        if not message.embeds or message.embeds[0].description != embed.description:
+            await message.edit(embed=embed)
+
+
+async def _confession_excerpt(
+    guild: discord.Guild, channel_id: int, message_id: int, limit: int
+) -> str:
+    """Texto publicado de una confesión, leído de su mensaje (el bot no lo guarda)."""
+    channel = guild.get_channel(channel_id)
+    if not isinstance(channel, discord.TextChannel):
+        return "(canal no disponible)"
+    try:
+        message = await channel.fetch_message(message_id)
+    except discord.NotFound:
+        return "(mensaje borrado)"
+    except discord.HTTPException:
+        return "(no he podido leer el mensaje)"
+    text = (message.embeds[0].description or "") if message.embeds else ""
+    if len(text) <= limit:
+        return text
+    # Sin formato: al cortar, la cursiva se quedaría abierta.
+    plain = " ".join(discord.utils.remove_markdown(text).split())
+    return f"{plain[:limit]}…"
+
+
+async def _build_who_embed(
+    guild: discord.Guild, entries: dict[int, tuple[int, int, int]], excerpt_limit: int
+) -> discord.Embed:
+    blocks = []
+    for number, (user_id, channel_id, message_id) in entries.items():
+        member = guild.get_member(user_id)
+        name = f" ({discord.utils.escape_markdown(member.name)})" if member is not None else ""
+        excerpt = await _confession_excerpt(guild, channel_id, message_id, excerpt_limit)
+        blocks.append(
+            f"**[#{number}]({_jump_url(guild.id, channel_id, message_id)})** · "
+            f"<@{user_id}>{name} · `{user_id}`\n{excerpt}"
+        )
+    embed = discord.Embed(
+        title="Autoría de confesiones",
+        description="\n\n".join(blocks)[:DESCRIPTION_LIMIT],
+        color=CONFESS_COLOR,
+    )
+    embed.set_footer(text=guild.name)
     return embed
 
 
@@ -708,6 +771,8 @@ def register_confess_commands(bot: commands.Bot, noah_group: commands.Group) -> 
 
         # Si alguien escribió mientras el bot estaba apagado, vuelve a dejarlo el último.
         store = get_bot_context(bot).confessions
+        for guild in bot.guilds:
+            await _refresh_panel_text(bot, guild.id)
         for guild_id in store.get_sticky_guild_ids():
             guild = bot.get_guild(guild_id)
             panel_channel_id, panel_message_id = store.get_panel(guild_id)
@@ -799,6 +864,51 @@ def register_confess_commands(bot: commands.Bot, noah_group: commands.Group) -> 
         view.message = await ctx.send(
             embed=_build_config_embed(ctx.guild, store), view=view
         )
+
+    @confess.command(name="who")
+    async def who(ctx: commands.Context, number: str | None = None) -> None:
+        # Se borra el comando y se responde por MD: la autoría nunca sale en un canal.
+        _mark_transient(ctx.message.id)
+        with suppress(discord.HTTPException):
+            await ctx.message.delete()
+
+        if ctx.guild is None:
+            await ctx.send("❌ Este comando solo funciona dentro de un servidor.")
+            return
+
+        if not await ctx.bot.is_owner(ctx.author):
+            await _sticky_notice(ctx, "❌ Solo el dueño del bot puede usar este comando.")
+            return
+
+        authors = get_bot_context(ctx.bot).confessions.get_authors(ctx.guild.id)
+        if number is None:
+            entries = dict(list(authors.items())[-WHO_LIST_SIZE:])
+            excerpt_limit = WHO_EXCERPT_LIMIT
+            missing = "❌ Todavía no hay confesiones con autor guardado."
+        else:
+            try:
+                wanted = int(number.strip().lstrip("#"))
+            except ValueError:
+                await _sticky_notice(ctx, "❌ Usa `.noah confess who` o `.noah confess who [número]`.")
+                return
+            entries = {wanted: authors[wanted]} if wanted in authors else {}
+            excerpt_limit = DESCRIPTION_LIMIT
+            missing = (
+                f"❌ No tengo el autor de la confesión #{wanted}: no existe o es anterior "
+                "a que se guardara."
+            )
+
+        if not entries:
+            await _sticky_notice(ctx, missing)
+            return
+
+        embed = await _build_who_embed(ctx.guild, entries, excerpt_limit)
+        try:
+            await ctx.author.send(embed=embed)
+        except discord.HTTPException:
+            await _sticky_notice(ctx, "❌ No he podido enviarte un MD. Revisa que los tengas abiertos.")
+            return
+        await _sticky_notice(ctx, "📬 Te lo he enviado por MD.")
 
     @confess.command()
     async def sticky(ctx: commands.Context, mode: str | None = None) -> None:
