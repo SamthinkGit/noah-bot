@@ -77,7 +77,8 @@ CASINO_WHEEL = (0, 32, 15, 19, 4, 21, 2, 25, 17, 34, 6, 27, 13, 36, 11, 30, 8, 2
 CASINO_RED = frozenset({1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36})
 CASINO_BETS = (5, 10, 25, 50, 100, 250)
 CASINO_GREEN_MULT = 36
-CASINO_MAX_BET = 1000
+CASINO_MAX_BET = 5000
+BJ_MAX_BET = 1000  # apuesta máxima por mano de blackjack
 
 
 def casino_color(number: int) -> str:
@@ -1338,8 +1339,8 @@ class GachaponStore:
             user = self._user(guild_id, user_id)
             if user.get("bj"):
                 return {"error": "Ya tienes una mano en juego."}
-            if not 1 <= bet <= CASINO_MAX_BET:
-                return {"error": f"La apuesta va de 1 a {CASINO_MAX_BET} ec."}
+            if not 1 <= bet <= BJ_MAX_BET:
+                return {"error": f"La apuesta va de 1 a {BJ_MAX_BET} ec."}
             if user["coins"] < bet:
                 return {"error": f"No tienes {bet} ec. Tienes {user['coins']} ec."}
             before = user["coins"]

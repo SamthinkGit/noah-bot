@@ -1378,7 +1378,7 @@ class BlackjackBetModal(discord.ui.Modal, title="Apuesta del blackjack"):
         self.amount_input = discord.ui.TextInput(max_length=5, default=str(session.bj_bet), placeholder="10")
         self.add_item(discord.ui.Label(
             text="¿Cuánto apuestas por mano?",
-            description=f"Tienes {coins} ec. De 1 a {gp.CASINO_MAX_BET} ec. Doblar pide otra vez lo mismo.",
+            description=f"Tienes {coins} ec. De 1 a {gp.BJ_MAX_BET} ec. Doblar pide otra vez lo mismo.",
             component=self.amount_input,
         ))
 
@@ -1387,8 +1387,8 @@ class BlackjackBetModal(discord.ui.Modal, title="Apuesta del blackjack"):
         if guild is None:
             return
         amount = _parse_int(self.amount_input.value)
-        if amount is None or not 1 <= amount <= gp.CASINO_MAX_BET:
-            await _ephemeral(interaction, f"Escribe un número de 1 a {gp.CASINO_MAX_BET}, por ejemplo 10.")
+        if amount is None or not 1 <= amount <= gp.BJ_MAX_BET:
+            await _ephemeral(interaction, f"Escribe un número de 1 a {gp.BJ_MAX_BET}, por ejemplo 10.")
             return
         if self.session.mode != "bj" or self.session.player_id != interaction.user.id:
             await _ephemeral(interaction, "Ya no es tu turno en el blackjack.")
@@ -2585,7 +2585,7 @@ def build_rules_view(cfg: dict[str, Any]) -> discord.ui.LayoutView:
     ))
     _gap(box, line=True, large=True)
     box.add_item(discord.ui.TextDisplay(
-        f"### 🃏 Blackjack\n-# Apuestas de 1 a {gp.CASINO_MAX_BET} ec · {bj.DECKS} barajas\n"
+        f"### 🃏 Blackjack\n-# Apuestas de 1 a {gp.BJ_MAX_BET} ec · {bj.DECKS} barajas\n"
         "Gana quien se acerque más a 21 sin pasarse. El crupier pide hasta 17 y se planta.\n"
         "-# Ganar paga ×1,9 (también con blackjack de salida) · empate, te devuelve la apuesta · doblar solo con las dos primeras · sin dividir."
     ))
