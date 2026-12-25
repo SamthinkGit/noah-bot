@@ -1283,6 +1283,8 @@ async def _blackjack(interaction: discord.Interaction, message: discord.Message,
                 session.last += "\n-# Doblaste la apuesta."
             if bj.instant(hand) and hand["result"] != "blackjack":
                 session.last += "\n-# Blackjack de salida: la mano se decide al repartir, sin pedir ni plantarte."
+            elif bj.is_natural(hand["dealer"]) and hand["result"] == "lose":
+                session.last += "\n-# El crupier tenía blackjack de salida: se descubre al final, y gana a cualquier mano salvo a otro blackjack de salida."
             store.add_history(guild.id, interaction.user.id, "bj", f"{bj.describe(hand)} · {hand['bet']} ec · {_bj_outcome(hand)}")
             if hand["result"] == "blackjack":
                 await _announce(message.channel, f"🂡 <@{interaction.user.id}> ha sacado **blackjack** de salida: **+{net} ec**.", interaction.user.id)
@@ -2696,7 +2698,8 @@ def build_rules_view(cfg: dict[str, Any]) -> discord.ui.LayoutView:
     box.add_item(discord.ui.TextDisplay(
         f"### 🃏 Blackjack\n-# Apuestas de 1 a {gp.BJ_MAX_BET} ec · {bj.DECKS} barajas\n"
         "Gana quien se acerque más a 21 sin pasarse. El crupier pide hasta 17 y se planta.\n"
-        "-# Ganar paga ×1,9 (también con blackjack de salida) · empate, te devuelve la apuesta · doblar solo con las dos primeras · sin dividir."
+        "-# Ganar paga ×1,9 (también con blackjack de salida) · empate, te devuelve la apuesta · doblar solo con las dos primeras · sin dividir.\n"
+        "-# Si el crupier tiene blackjack de salida, juegas tu mano igual y se descubre al final."
     ))
     _gap(box, line=True, large=True)
 
