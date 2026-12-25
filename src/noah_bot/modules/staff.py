@@ -133,7 +133,7 @@ PERMISSIONS: dict[str, Permission] = {
         _p("sports.edit", "sports edit", "Editar los eventos (además del rol editor)", "sports edit"),
         _p("sports.config", "sports config", "Canal del panel y rol editor", "sports config"),
         _p("gachapon.admin", "gachapon admin", "Panel entero: premios, precios, partidas…", "gachapon admin", admin=_MANAGE_GUILD),
-        _p("gachapon.coins", "gachapon coins", "Ajustar los ecos de alguien", "gachapon coins", admin=_MANAGE_GUILD),
+        _p("gachapon.coins", "gachapon set", "Ajustar los ecos de alguien", "gachapon set", admin=_MANAGE_GUILD),
         _p("gachapon.cosmetic", "gachapon cosmetic", "Dar o quitar cosméticos y objetos", "gachapon cosmetic", admin=_MANAGE_GUILD),
         _p("gachapon.quitar", "gachapon quitar", "Quitar algo a alguien o a todos", "gachapon quitar", admin=_MANAGE_GUILD),
         _p("gachapon.winners", "gachapon winners", "Quién ha ganado el banner", "gachapon winners", admin=_MANAGE_GUILD),

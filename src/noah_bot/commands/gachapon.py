@@ -111,7 +111,7 @@ HELP = register_help(
                 (
                     HelpEntry(".noah gachapon admin", "Panel para editar banner, rarezas, premios y precios.", staff=True),
                     HelpEntry(
-                        ".noah gachapon coins @usuario [+50|-20|=300]",
+                        ".noah gachapon set @usuario [+50|-20|=300]",
                         "Ajusta a mano los ecos de alguien (sin cantidad, enseña su saldo).",
                         staff=True,
                     ),
@@ -1493,6 +1493,7 @@ def _often(chance: float) -> str:
 CHANGELOG: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     ("v1.6 · 25 dic 2026", (
         ("feature", "Los comandos de admin del gachapon se pueden dar al staff, o quitar a los admins, uno a uno en `.noah staff`."),
+        ("change", "Admins: `.nachapon coins` pasa a llamarse `.nachapon set @persona +50` (`-20` resta, `=300` fija el saldo)."),
         ("change", "Blackjack: si el crupier tiene blackjack de salida ya no se dice al repartir; juegas tu mano y se descubre al final (gana a todo salvo a otro blackjack de salida)."),
         ("change", "En la cinta, la casilla del Boosted Ticket pone «BOOSTED» en vez de «×10», para no confundirla con el 10 o nada."),
         ("fix", "La tirada gratis del día se puede usar aunque tengas tiradas de cinta: va primero y no gasta ninguna de las tuyas."),
@@ -3344,7 +3345,7 @@ class AdminPanel(discord.ui.LayoutView):
         _gap(box, line=True, large=True)
         box.add_item(discord.ui.TextDisplay(
             f"-# El gacha cuesta siempre {gp.PULL_PRICE} ec, o la oferta de {gp.PACK_SIZE} por {gp.PACK_PRICE} ec.\n"
-            "-# Ecos a mano: `.nachapon coins @persona +50` (también - o =)."
+            "-# Ecos a mano: `.nachapon set @persona +50` (también - o =)."
         ))
 
     # acciones ---------------------------------------------------------------
@@ -4306,7 +4307,7 @@ def register_gachapon_commands(bot: commands.Bot, noah_group: commands.Group) ->
         view.on_confirm = _do
         await ctx.send(view=view, allowed_mentions=NO_MENTIONS)
 
-    async def coins(ctx: commands.Context, member: discord.Member | None = None, change: str | None = None) -> None:
+    async def set_coins(ctx: commands.Context, member: discord.Member | None = None, change: str | None = None) -> None:
         """Ajuste manual de ecos (solo admins): +50 suma, -20 resta, =300 fija."""
         if ctx.guild is None:
             return
@@ -4315,7 +4316,7 @@ def register_gachapon_commands(bot: commands.Bot, noah_group: commands.Group) ->
             return
         store = _store(bot)
         if member is None:
-            await ctx.send("Usa `.nachapon coins @persona +50`, `-20` o `=300`. Sin cantidad, te digo su saldo.")
+            await ctx.send("Usa `.nachapon set @persona +50`, `-20` o `=300`. Sin cantidad, te digo su saldo.")
             return
         if change is None:
             await ctx.send(f"{member.mention} tiene **{store.user(ctx.guild.id, member.id)['coins']} ec**.", allowed_mentions=NO_MENTIONS)
@@ -4413,7 +4414,7 @@ def register_gachapon_commands(bot: commands.Bot, noah_group: commands.Group) ->
 
     subcommands = {
         "season": season,
-        "coins": coins,
+        "set": set_coins,
         "cosmetic": cosmetic_cmd,
         "roulette": roulette,
         "blackjack": blackjack,
