@@ -896,10 +896,11 @@ class GachaponStore:
         with self._lock:
             return copy.deepcopy(self._user(guild_id, user_id))
 
-    def top(self, guild_id: int, limit: int = 10) -> list[tuple[int, int]]:
+    def top(self, guild_id: int, limit: int = 10, key: str = "coins") -> list[tuple[int, float]]:
+        """Ranking por un contador del usuario: `coins`, `pity`, `g_tokens`, `x_tokens`…"""
         with self._lock:
             users = self._guild(guild_id)["users"]
-            ranked = sorted(((int(uid), int(u.get("coins", 0))) for uid, u in users.items()), key=lambda x: -x[1])
+            ranked = sorted(((int(uid), u.get(key, 0)) for uid, u in users.items()), key=lambda x: -x[1])
             return [row for row in ranked if row[1] > 0][:limit]
 
     def add_vc_minute(self, guild_id: int, user_ids: list[int]) -> None:

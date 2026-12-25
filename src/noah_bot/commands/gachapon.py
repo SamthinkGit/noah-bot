@@ -62,6 +62,8 @@ AMBER = discord.Color(0xF0B232)
 BJ_BLUE = discord.Color(0x2F6FD6)
 MAX_UPLOAD = 8 * 1024 * 1024
 BJ_DEFAULT_BET = 10
+TOP_DEFAULT = 10
+TOP_MAX = 50  # un mensaje admite 4000 caracteres: 50 filas caben con margen
 
 HELP = register_help(
     HelpModule(
@@ -90,7 +92,11 @@ HELP = register_help(
                     HelpEntry(".noah gachapon collection", "Todo lo que ha salido en el servidor, de lo más raro a lo más común."),
                     HelpEntry(".noah gachapon recarga", f"Usa una recarga de emergencia (+{gp.RECHARGE_AMOUNT} ec) si te quedan menos de {gp.RECHARGE_BELOW} ec."),
                     HelpEntry(".noah gachapon give @usuario <cantidad>", "Pasa ecos a otra persona (pide confirmación)."),
-                    HelpEntry(".noah gachapon top", "Quién tiene más ecos."),
+                    HelpEntry(
+                        ".noah gachapon top [--pity|--tickets|--nacha] [-n <num>] [--interactive]",
+                        f"Quién tiene más ecos, pity, Boosted Tickets o tiradas de gacha (top 10, hasta {TOP_MAX} con `-n`). "
+                        "Con `--interactive`, un panel para cambiar de categoría.",
+                    ),
                     HelpEntry(".noah gachapon rules", "Rarezas, premios y probabilidades actuales."),
                 ),
                 text="-# Atajo: `.nachapon` en lugar de `.noah gachapon`, p. ej. `.nachapon roulette`.",
@@ -1477,6 +1483,11 @@ def _often(chance: float) -> str:
 # Novedades del nachapon, de la más nueva a la más vieja. Resumido: lo que nota quien juega.
 # Tipos: feature (algo nuevo), change (cambia cómo funciona), balance (pagos y precios), fix (arreglo).
 CHANGELOG: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
+    ("v1.5 · 25 dic 2026", (
+        ("feature", "Top por categorías: `.nachapon top` con `--pity`, `--tickets` o `--nacha`, y `-n 20` para ver más puestos."),
+        ("feature", "`.nachapon top --interactive`: un panel con botones para cambiar de categoría."),
+        ("balance", "La ruleta admite apuestas de hasta 5000 ec (antes 1000). El blackjack sigue en 1000."),
+    )),
     ("v1.4 · 8 dic 2026", (
         ("balance", "La cinta ya no da pity: esas casillas dan tiradas de gacha (+3 y +10, misma probabilidad)."),
         ("change", "Nada vuelve solo al banner: se sale con Salir o Volver."),
@@ -1627,6 +1638,104 @@ async def _take_turn(interaction: discord.Interaction, banner: discord.Message |
     await interaction.response.edit_message(view=ConfirmView.result("🎮 Es tu turno. Mira el banner.", GREEN))
     await _prepare_mode(bot, guild, session, interaction.user.id, mode)
     await _show(bot, guild, banner, session)
+
+
+# Categorías de `.nachapon top`: clave -> (botón, título, contador del usuario, si está vacío)
+TOP_CATEGORIES = {
+    "ecos": ("Ecos", "Top de ecos", "coins", "Nadie tiene ecos todavía."),
+    "pity": ("Pity", "Top de pity", "pity", "Nadie tiene pity todavía."),
+    "tickets": ("Boosted Tickets", "Top de Boosted Tickets", "x_tokens", "Nadie tiene Boosted Tickets todavía."),
+    "nacha": ("Gacha", "Top de tiradas de gacha", "g_tokens", "Nadie tiene tiradas de gacha guardadas."),
+}
+TOP_USAGE = (
+    "Usa `.nachapon top [--pity | --tickets | --nacha] [-n <num>] [--interactive]`, "
+    "por ejemplo `.nachapon top --pity -n 20`."
+)
+
+
+def _parse_top(text: str) -> tuple[str, int, bool] | None:
+    """Flags de `top` -> (categoría, cuántos, interactivo), o None si no se entienden."""
+    category: str | None = None
+    limit, interactive = TOP_DEFAULT, False
+    # Los móviles cambian «--» por una raya larga.
+    text = re.sub(r"[—–]", "--", text.lower())
+    tokens = re.sub(r"(?<!\S)(--?n)[=\s]*(?=\d)", r"-n ", text).split()
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        index += 1
+        if token == "-n":
+            if index >= len(tokens) or not re.fullmatch(r"[0-9]{1,9}", tokens[index]):
+                return None
+            limit = int(tokens[index])
+            index += 1
+        elif token in ("--interactive", "-i"):
+            interactive = True
+        elif token.startswith("--") and token[2:] in TOP_CATEGORIES:
+            if category not in (None, token[2:]):
+                return None
+            category = token[2:]
+        else:
+            return None
+    if limit < 1:
+        return None
+    return category or "ecos", min(limit, TOP_MAX), interactive
+
+
+def _top_value(cfg: dict[str, Any], category: str, value: float) -> str:
+    if category == "pity":
+        return f"**{gp_fmt(float(value))}**/{cfg['hard_pity']}"
+    if category == "tickets":
+        return f"**{_plural(int(value), 'ticket', 'tickets')}**"
+    if category == "nacha":
+        return f"**{_plural(int(value), 'tirada', 'tiradas')}**"
+    return f"**{int(value)} ec**"
+
+
+def build_top_view(store: gp.GachaponStore, guild_id: int, category: str, limit: int, owner_id: int | None = None) -> discord.ui.LayoutView:
+    """El ranking. Con `owner_id` lleva los botones de categoría (solo los usa esa persona)."""
+    _, title, key, empty = TOP_CATEGORIES[category]
+    cfg = store.config(guild_id)
+    rows = store.top(guild_id, limit, key)
+    lines = [f"`#{i}` <@{uid}> · {_top_value(cfg, category, value)}" for i, (uid, value) in enumerate(rows, start=1)] or [empty]
+    view = discord.ui.LayoutView(timeout=None)
+    box = discord.ui.Container(accent_color=AMBER)
+    box.add_item(discord.ui.TextDisplay(f"### {title}\n" + "\n".join(lines)))
+    if owner_id is not None:
+        _gap(box, line=True)
+        box.add_item(discord.ui.ActionRow(*(
+            TopButton(name, limit, owner_id, label=label, style=discord.ButtonStyle.primary if name == category else GREY_BUTTON)
+            for name, (label, *_) in TOP_CATEGORIES.items()
+        )))
+    view.add_item(box)
+    return view
+
+
+class TopButton(discord.ui.DynamicItem[discord.ui.Button], template=r"noah:gpt:(?P<category>[a-z]+):(?P<limit>\d+):(?P<user>\d+)"):
+    """Cambia la categoría del panel de `top --interactive`. Sigue funcionando tras reiniciar."""
+
+    def __init__(self, category: str, limit: int, user_id: int, *, label: str = "·", style: discord.ButtonStyle = discord.ButtonStyle.secondary) -> None:
+        super().__init__(discord.ui.Button(label=label, style=style, custom_id=f"noah:gpt:{category}:{limit}:{user_id}"))
+        self.category, self.limit, self.user_id = category, limit, user_id
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match: re.Match[str], /) -> "TopButton":
+        _ = interaction
+        return cls(match["category"], int(match["limit"]), int(match["user"]), label=item.label or "·", style=item.style)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if interaction.guild is None or self.category not in TOP_CATEGORIES:
+            return
+        try:
+            if interaction.user.id != self.user_id:
+                await _ephemeral(interaction, "Este panel es de otra persona. Saca el tuyo con `.nachapon top --interactive`.")
+                return
+            view = build_top_view(_store(interaction.client), interaction.guild.id, self.category, self.limit, self.user_id)
+            await interaction.response.edit_message(view=view, allowed_mentions=NO_MENTIONS)
+        except Exception:
+            log.exception("Error en el panel del top")
+            with suppress(discord.HTTPException):
+                await _ephemeral(interaction, "❌ Algo ha fallado. Inténtalo de nuevo.")
 
 
 class CommandsView(discord.ui.LayoutView):
@@ -3938,7 +4047,7 @@ def register_gachapon_commands(bot: commands.Bot, noah_group: commands.Group) ->
     async def _gachapon_ready() -> None:
         if not getattr(bot, "_noah_gachapon_items", False):
             bot._noah_gachapon_items = True  # type: ignore[attr-defined]
-            bot.add_dynamic_items(BannerButton, BetButton, ProfileButton)
+            bot.add_dynamic_items(BannerButton, BetButton, ProfileButton, TopButton)
             asyncio.create_task(_warm_up(bot))
         if not gachapon_tick.is_running():
             gachapon_tick.start()
@@ -4083,15 +4192,15 @@ def register_gachapon_commands(bot: commands.Bot, noah_group: commands.Group) ->
             return
         await ctx.send(view=build_bets_view(ctx.guild, _store(bot)), allowed_mentions=NO_MENTIONS)
 
-    async def top(ctx: commands.Context) -> None:
+    async def top(ctx: commands.Context, *, flags: str = "") -> None:
         if ctx.guild is None:
             return
-        rows = _store(bot).top(ctx.guild.id, 10)
-        lines = [f"`#{i}` <@{uid}> · **{coins} ec**" for i, (uid, coins) in enumerate(rows, start=1)] or ["Nadie tiene ecos todavía."]
-        view = discord.ui.LayoutView(timeout=None)
-        box = discord.ui.Container(accent_color=AMBER)
-        box.add_item(discord.ui.TextDisplay("### Top de ecos\n" + "\n".join(lines)))
-        view.add_item(box)
+        parsed = _parse_top(flags)
+        if parsed is None:
+            await ctx.send(f"❌ {TOP_USAGE}")
+            return
+        category, limit, interactive = parsed
+        view = build_top_view(_store(bot), ctx.guild.id, category, limit, ctx.author.id if interactive else None)
         await ctx.send(view=view, allowed_mentions=NO_MENTIONS)
 
     async def give(ctx: commands.Context, member: discord.Member | None = None, amount: int | None = None) -> None:
