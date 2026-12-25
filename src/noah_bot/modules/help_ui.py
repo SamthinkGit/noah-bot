@@ -44,6 +44,7 @@ INDEX_ORDER = (
     "autobump",
     "guard",
     "mod",
+    "roles",
     "ruleboard",
     "stickers",
     "rrpp",

@@ -133,6 +133,19 @@ Consultas (`.noah mod help`): `flags`, `flags @user…`, `user @user`, `notes @u
 
 ---
 
+## 🏷️ Roles
+
+`.noah roles [@rol]` abre un panel para elegir un rol, ver quién lo tiene, añadir o quitar
+personas (o a todos los miembros de otro rol) y vaciarlo.
+
+Con **clic derecho en un mensaje → Aplicaciones → Reacciones a rol** se añade o quita un rol a
+todos los que hayan reaccionado, con filtro por emoji.
+
+Hace falta *Gestionar roles*, tanto para quien lo usa como para Noah, y el rol debe estar por
+debajo del de ambos.
+
+---
+
 ## 🖥️ Noah Shell
 
 Un Discord minimalista **de solo lectura** en tu terminal: servidores, canales, mensajes
