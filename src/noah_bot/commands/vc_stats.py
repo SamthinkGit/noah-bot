@@ -8,6 +8,9 @@ from noah_bot.modules.daily_stats import overlap_seconds_for_current_day
 from noah_bot.modules.discord_formatter import EmbedTable
 from noah_bot.modules.help_ui import HelpEntry, HelpModule, HelpSection, register_help, send_help
 
+# El ranking va en la descripción del embed (4096 caracteres): 50 filas caben con margen.
+MAX_TOP = 50
+
 
 def _format_minutes(total_minutes: int) -> str:
     hours, minutes = divmod(max(total_minutes, 0), 60)
@@ -137,7 +140,7 @@ HELP = register_help(
                 (
                     HelpEntry(".noah vc summary [@user]", "Resumen visual de tus stats de voz (o de otro)."),
                     HelpEntry(".noah vc stats [@user]", "Tus stats de voz (o las de otro)."),
-                    HelpEntry(".noah vc top", "Ranking de tiempo en voz."),
+                    HelpEntry(".noah vc top [num]", f"Ranking de tiempo en voz (top 10, o el top que pidas hasta {MAX_TOP})."),
                     HelpEntry(".noah vc active", "Quién está conectado ahora mismo."),
                     HelpEntry(".noah vc alerttype <montadito|noah>", "Tu estilo de alerta de nivel."),
                 ),
@@ -373,7 +376,7 @@ def register_vc_stats_commands(bot: commands.Bot, noah_group: commands.Group) ->
     @vc.command()
     async def top(ctx: commands.Context, limit: int = 10) -> None:
         context = get_bot_context(ctx.bot)
-        safe_limit = max(1, min(limit, 15))
+        safe_limit = max(1, min(limit, MAX_TOP))
         guild_member_ids = {member.id for member in ctx.guild.members}
         leveling_config = context.voice_manager.get_leveling_config()
         top_users = context.voice_manager.get_top_users(
@@ -385,12 +388,7 @@ def register_vc_stats_commands(bot: commands.Bot, noah_group: commands.Group) ->
             await ctx.send("📭 Todavía no hay stats de voz registradas.")
             return
 
-        table = EmbedTable(
-            headers=["Ranking"],
-            title="🏆 Voice Chat Ranking",
-            color=discord.Color.gold(),
-        )
-
+        rows: list[str] = []
         for position, user_data in enumerate(top_users, start=1):
             member = ctx.guild.get_member(int(user_data["user_id"]))
             username = member.mention if member else user_data.get("display_name", "Unknown")
@@ -402,9 +400,18 @@ def register_vc_stats_commands(bot: commands.Bot, noah_group: commands.Group) ->
                 level = str(level_data["level"]) if level_data else "1"
                 row_text += f" • `Lv {level}`"
 
-            table.add_row([row_text])
+            rows.append(row_text)
 
-        await ctx.send(embed=table.render())
+        embed = discord.Embed(
+            title="🏆 Voice Chat Ranking",
+            description="\n".join(rows),
+            color=discord.Color.gold(),
+        )
+        footer = f"Top {len(rows)}"
+        if limit > MAX_TOP:
+            footer += f" • Máximo {MAX_TOP}"
+        embed.set_footer(text=footer)
+        await ctx.send(embed=embed)
 
     @vc.command()
     async def active(ctx: commands.Context) -> None:

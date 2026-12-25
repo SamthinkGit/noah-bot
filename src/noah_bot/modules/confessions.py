@@ -10,11 +10,12 @@ LOCAL_TZ = ZoneInfo("Europe/Madrid")
 class ConfessionsStore:
     """Configuración de confesiones por servidor.
 
-    Nunca se guarda qué ha escrito cada persona ni qué confesión es de quién: solo los
-    canales, el mensaje del panel, el contador para numerarlas, el límite por persona y
-    cuántas confesiones lleva hoy cada persona (para aplicar ese límite). No hay límite
-    total del servidor. Ese consumo
-    solo guarda el día de hoy: al cambiar de día se borra.
+    Se guardan los canales, el mensaje del panel, el contador para numerarlas, el límite
+    por persona y cuántas confesiones lleva hoy cada persona (para aplicar ese límite; al
+    cambiar de día se borra). No hay límite total del servidor.
+
+    También se guarda quién envió cada confesión y su mensaje (no el texto), para que el
+    dueño del bot pueda revisarlo con `.noah confess who`.
     """
 
     def __init__(self, json_path: str = "confessions.json") -> None:
@@ -106,6 +107,39 @@ class ConfessionsStore:
         self._guild_data(guild_id)["count"] = number
         self._save()
         return number
+
+    # ---------- autoría (solo la consulta el dueño del bot) ----------
+
+    def set_author(
+        self, guild_id: int, number: int, user_id: int, channel_id: int, message_id: int
+    ) -> None:
+        guild_data = self._guild_data(guild_id)
+        authors = guild_data.get("authors")
+        if not isinstance(authors, dict):
+            authors = guild_data["authors"] = {}
+        authors[str(number)] = {
+            "user_id": str(user_id),
+            "channel_id": str(channel_id),
+            "message_id": str(message_id),
+        }
+        self._save()
+
+    def get_authors(self, guild_id: int) -> dict[int, tuple[int, int, int]]:
+        """`{número: (user_id, channel_id, message_id)}`, de la más antigua a la más nueva."""
+        authors = self._guilds.get(str(guild_id), {}).get("authors")
+        if not isinstance(authors, dict):
+            return {}
+        result: dict[int, tuple[int, int, int]] = {}
+        for number, entry in authors.items():
+            try:
+                result[int(number)] = (
+                    int(entry["user_id"]),
+                    int(entry["channel_id"]),
+                    int(entry["message_id"]),
+                )
+            except (KeyError, TypeError, ValueError):
+                continue
+        return dict(sorted(result.items()))
 
     def set_daily_limit(self, guild_id: int, limit: int | None) -> None:
         """`None` o 0 = sin límite."""
