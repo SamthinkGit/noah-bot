@@ -27,6 +27,7 @@ from noah_bot.modules.billboard import (
 from noah_bot.modules.billboard_banner import render_banner
 from noah_bot.modules.bot_context import get_bot_context, is_guard_active
 from noah_bot.modules.help_ui import HelpEntry, HelpModule, HelpSection, register_help, send_help
+from noah_bot.modules.staff import DENIED, can, is_admin
 
 _log = logging.getLogger(__name__)
 
@@ -114,15 +115,13 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _is_admin(member: discord.abc.User) -> bool:
-    return isinstance(member, discord.Member) and member.guild_permissions.administrator
-
-
 def _can_edit(member: discord.abc.User, store: BillboardStore) -> bool:
     if not isinstance(member, discord.Member):
         return False
-    if member.guild_permissions.administrator:
+    if can(member, "billboard.edit"):
         return True
+    if is_admin(member):
+        return False  # se le ha quitado: el rol editor no se lo devuelve
     role_id = store.get_editor_role_id(member.guild.id)
     return role_id is not None and any(role.id == role_id for role in member.roles)
 
@@ -2159,8 +2158,8 @@ def register_billboard_commands(bot: commands.Bot, noah_group: commands.Group) -
             await ctx.send("❌ Este comando solo funciona dentro de un servidor.")
             return
 
-        if not _is_admin(ctx.author):
-            await ctx.send("❌ Solo los administradores pueden usar este comando.")
+        if not can(ctx.author, "billboard.config"):
+            await ctx.send(DENIED)
             return
 
         store = _store(ctx.bot)

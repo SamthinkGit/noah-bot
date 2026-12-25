@@ -23,6 +23,7 @@ from noah_bot.commands.rrpp_inspect import register_rrpp_inspect_commands
 from noah_bot.commands.spotify import register_spotify_commands
 from noah_bot.commands.sports import register_sports_commands
 from noah_bot.commands.stickers import register_stickers_commands
+from noah_bot.commands.staff import register_staff_commands
 from noah_bot.commands.tts import register_tts_commands
 from noah_bot.commands.noah_ai import register_ai_commands
 from noah_bot.commands.vc_stats import register_vc_stats_commands
@@ -47,6 +48,7 @@ from noah_bot.modules.discord_formatter import (
     build_quote_embed,
     render_embeds_to_png,
 )
+from noah_bot.modules.staff import DENIED, can
 
 
 def _truncate_discord_message(content: str) -> str:
@@ -315,6 +317,9 @@ def register_noah_commands(bot: commands.Bot) -> None:
 
     @noah.command()
     async def kill(ctx: commands.Context) -> None:
+        if not can(ctx.author, "general.kill"):
+            await ctx.send(DENIED)
+            return
         await ctx.send("💀 Noah is shutting down.")
         await shutdown_bot(ctx.bot)
 
@@ -614,8 +619,8 @@ def register_noah_commands(bot: commands.Bot) -> None:
 
     @noah.command()
     async def setlist(ctx: commands.Context) -> None:
-        if not ctx.author.guild_permissions.administrator:
-            await ctx.send("❌ Only administrators can use this command.")
+        if not can(ctx.author, "general.setlist"):
+            await ctx.send(DENIED)
             return
 
         members = ctx.message.mentions
@@ -660,8 +665,8 @@ def register_noah_commands(bot: commands.Bot) -> None:
             await ctx.send("❌ Este comando solo funciona dentro de un servidor.")
             return
 
-        if not ctx.author.guild_permissions.administrator:
-            await ctx.send("❌ Solo los administradores pueden usar este comando.")
+        if not can(ctx.author, "general.mute"):
+            await ctx.send(DENIED)
             return
 
         voice_state = ctx.author.voice
@@ -752,6 +757,7 @@ def register_noah_commands(bot: commands.Bot) -> None:
     register_monitor_commands(bot, noah)
     register_modlog_commands(bot, noah)
     register_roles_commands(bot, noah)
+    register_staff_commands(bot, noah)
     register_rules_commands(bot, noah)
     register_stickers_commands(bot, noah)
     register_gachapon_commands(bot, noah)

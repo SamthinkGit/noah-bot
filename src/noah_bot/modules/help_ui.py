@@ -18,8 +18,9 @@ from dataclasses import dataclass
 import discord
 from discord.ext import commands
 
+from noah_bot.modules import staff as st
+
 NOAH_COLOR = discord.Color.from_rgb(180, 108, 255)
-STAFF_ROLE_NAME = "Funcionarios"
 PAGE_SIZE = 6
 LOCK = "🔒"
 
@@ -45,6 +46,7 @@ INDEX_ORDER = (
     "guard",
     "mod",
     "roles",
+    "staff",
     "ruleboard",
     "stickers",
     "rrpp",
@@ -130,13 +132,17 @@ def catalog_text(include_staff: bool = True) -> str:
     return "\n".join(lines).strip()
 
 
-def is_staff(user: discord.abc.User | None) -> bool:
-    if not isinstance(user, discord.Member):
-        return False
-    permissions = user.guild_permissions
-    if permissions.administrator or permissions.manage_guild:
-        return True
-    return any(role.name == STAFF_ROLE_NAME for role in user.roles)
+def _can_see(user: discord.abc.User | None, entry: HelpEntry) -> bool:
+    """Un comando restringido solo se enseña a quien puede usarlo ahora mismo."""
+    permission = st.permission_for_usage(entry.usage)
+    if permission is not None:
+        return st.can(user, permission.key)
+    # Sin permiso propio: ayudas de módulo o comandos solo del dueño.
+    return st.is_owner(user) or st.is_admin(user)
+
+
+def _can_see_text(user: discord.abc.User | None, module: HelpModule) -> bool:
+    return st.is_owner(user) or st.is_admin(user) or st.can_any(user, module.key)
 
 
 # ---------------------------------------------------------------------------
@@ -148,7 +154,7 @@ def _entry_line(entry: HelpEntry) -> str:
     return f"`{entry.usage}`{lock}\n-# {entry.text}" if entry.text else f"`{entry.usage}`{lock}"
 
 
-def module_text_blocks(module: HelpModule, viewer_is_staff: bool) -> list[str]:
+def module_text_blocks(module: HelpModule, viewer: discord.abc.User | None) -> list[str]:
     """Bloques de texto del detalle (útil también para medir y probar)."""
     lock = f" {LOCK}" if module.staff else ""
     blocks = [f"## {module.emoji} {module.name}{lock}\n{module.description}"]
@@ -158,11 +164,13 @@ def module_text_blocks(module: HelpModule, viewer_is_staff: bool) -> list[str]:
     for section in module.sections:
         restricted = section.staff or module.staff
         entries = [
-            entry for entry in section.entries if viewer_is_staff or not (restricted or entry.staff)
+            entry for entry in section.entries if not (restricted or entry.staff) or _can_see(viewer, entry)
         ]
         hidden += len(section.entries) - len(entries)
         has_locked = has_locked or section.staff or any(entry.staff for entry in section.entries)
-        show_text = bool(section.text) and (viewer_is_staff or not restricted)
+        show_text = bool(section.text) and (
+            not restricted or (bool(entries) if section.entries else _can_see_text(viewer, module))
+        )
         if not show_text and not entries:
             hidden += 1 if section.text else 0
             continue
@@ -174,11 +182,11 @@ def module_text_blocks(module: HelpModule, viewer_is_staff: bool) -> list[str]:
         blocks.append("\n".join(parts))
 
     footer: list[str] = []
-    if hidden and not viewer_is_staff:
+    if hidden:
         footer.append(
-            f"{LOCK} Sus comandos son solo para staff."
-            if module.staff
-            else f"{LOCK} Hay más comandos solo para staff."
+            f"{LOCK} No tienes permiso para usar sus comandos."
+            if len(blocks) == 1
+            else f"{LOCK} Hay más comandos que no puedes usar."
         )
     elif has_locked and not module.staff:
         footer.append(f"{LOCK} solo staff")
@@ -189,9 +197,9 @@ def module_text_blocks(module: HelpModule, viewer_is_staff: bool) -> list[str]:
     return blocks
 
 
-def build_module_view(module: HelpModule, viewer_is_staff: bool) -> discord.ui.LayoutView:
+def build_module_view(module: HelpModule, viewer: discord.abc.User | None) -> discord.ui.LayoutView:
     container = discord.ui.Container(accent_color=NOAH_COLOR)
-    blocks = module_text_blocks(module, viewer_is_staff)
+    blocks = module_text_blocks(module, viewer)
     for index, block in enumerate(blocks):
         if index:
             container.add_item(
@@ -211,7 +219,7 @@ async def send_help(ctx: commands.Context, key: str) -> None:
         await ctx.send("❌ No hay ayuda para ese módulo. Mira `.noah help`.")
         return
     await ctx.send(
-        view=build_module_view(module, is_staff(ctx.author)),
+        view=build_module_view(module, ctx.author),
         allowed_mentions=discord.AllowedMentions.none(),
     )
 
@@ -248,7 +256,7 @@ class HelpOpenButton(discord.ui.DynamicItem[discord.ui.Button], template=r"noah:
             await interaction.response.send_message("❌ Ese módulo ya no existe.", ephemeral=True)
             return
         await interaction.response.send_message(
-            view=build_module_view(module, is_staff(interaction.user)),
+            view=build_module_view(module, interaction.user),
             ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none(),
         )

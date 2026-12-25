@@ -10,6 +10,7 @@ from noah_bot.modules.bot_context import get_bot_context, is_guard_active
 from noah_bot.modules.discord_formatter import build_quote_text_embed
 from noah_bot.modules.presentations import PresentationsStore
 from noah_bot.modules.help_ui import HelpEntry, HelpModule, HelpSection, register_help, send_help
+from noah_bot.modules.staff import DENIED, can
 
 PRESENTATION_STICKY_BUTTON_ID = "presentations:sticky:introduce"
 PRESENTATION_STICKY_REPOST_DELAY = 2.0
@@ -50,13 +51,6 @@ PRESENTATION_NOTICE_TEMPLATES = (
     "{mention} No quiero ser pesado, pero... bueno, sí: ¡preséntate! Te dejo la guía aquí abajo.",
     "{mention} Antes de seguir charlando, ¿qué tal si te presentas? Prometo no morder... mucho 🖤",
 )
-
-
-def _is_presentations_admin(member: discord.abc.User) -> bool:
-    return (
-        isinstance(member, discord.Member)
-        and member.guild_permissions.administrator
-    )
 
 
 def _is_presentation_channel(channel: discord.abc.Messageable, channel_id: int) -> bool:
@@ -483,20 +477,20 @@ def register_presentations_commands(bot: commands.Bot, noah_group: commands.Grou
     async def help(ctx: commands.Context) -> None:
         await send_help(ctx, "presentations")
 
-    async def _check_admin(ctx: commands.Context) -> bool:
+    async def _check_admin(ctx: commands.Context, key: str) -> bool:
         if ctx.guild is None:
             await ctx.send("❌ Este comando solo funciona dentro de un servidor.")
             return False
 
-        if not _is_presentations_admin(ctx.author):
-            await ctx.send("❌ Solo los administradores pueden usar este comando.")
+        if not can(ctx.author, key):
+            await ctx.send(DENIED)
             return False
 
         return True
 
     @presentations.command()
     async def setchannel(ctx: commands.Context, channel: discord.TextChannel) -> None:
-        if not await _check_admin(ctx):
+        if not await _check_admin(ctx, "presentations.setchannel"):
             return
 
         store = get_bot_context(ctx.bot).presentations
@@ -539,7 +533,7 @@ def register_presentations_commands(bot: commands.Bot, noah_group: commands.Grou
 
     @presentations.command()
     async def complete(ctx: commands.Context, member: discord.Member) -> None:
-        if not await _check_admin(ctx):
+        if not await _check_admin(ctx, "presentations.complete"):
             return
 
         store = get_bot_context(ctx.bot).presentations
@@ -552,7 +546,7 @@ def register_presentations_commands(bot: commands.Bot, noah_group: commands.Grou
 
     @presentations.command()
     async def enable(ctx: commands.Context) -> None:
-        if not await _check_admin(ctx):
+        if not await _check_admin(ctx, "presentations.toggle"):
             return
 
         store = get_bot_context(ctx.bot).presentations
@@ -571,7 +565,7 @@ def register_presentations_commands(bot: commands.Bot, noah_group: commands.Grou
 
     @presentations.command()
     async def disable(ctx: commands.Context) -> None:
-        if not await _check_admin(ctx):
+        if not await _check_admin(ctx, "presentations.toggle"):
             return
 
         store = get_bot_context(ctx.bot).presentations
@@ -580,7 +574,7 @@ def register_presentations_commands(bot: commands.Bot, noah_group: commands.Grou
 
     @presentations.command()
     async def sticky(ctx: commands.Context, mode: str | None = None) -> None:
-        if not await _check_admin(ctx):
+        if not await _check_admin(ctx, "presentations.sticky"):
             return
 
         store = get_bot_context(ctx.bot).presentations
@@ -620,7 +614,7 @@ def register_presentations_commands(bot: commands.Bot, noah_group: commands.Grou
 
     @presentations.command()
     async def status(ctx: commands.Context) -> None:
-        if not await _check_admin(ctx):
+        if not await _check_admin(ctx, "presentations.status"):
             return
 
         store = get_bot_context(ctx.bot).presentations
@@ -650,7 +644,7 @@ def register_presentations_commands(bot: commands.Bot, noah_group: commands.Grou
 
     @presentations.command(name="list", aliases=["who"])
     async def list_presentations(ctx: commands.Context) -> None:
-        if not await _check_admin(ctx):
+        if not await _check_admin(ctx, "presentations.list"):
             return
 
         store = get_bot_context(ctx.bot).presentations

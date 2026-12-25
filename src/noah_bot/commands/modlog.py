@@ -43,6 +43,7 @@ from noah_bot.modules.modlog import (
     kind_label,
     severity_label,
 )
+from noah_bot.modules.staff import DENIED, can
 
 PAGE_SIZE = 6
 NO_MENTIONS = discord.AllowedMentions.none()
@@ -126,10 +127,8 @@ HELP = register_help(
 # Utilidades
 
 
-def _is_admin(user: discord.abc.User | None) -> bool:
-    return isinstance(user, discord.Member) and (
-        user.guild_permissions.administrator or user.id == user.guild.owner_id
-    )
+# Permiso de cada forma de guardar un mensaje.
+KIND_PERMISSIONS = {KIND_FLAG: "mod.flag", KIND_DELETE: "mod.delete", KIND_EVIDENCE: "mod.evidence"}
 
 
 def _store(bot: commands.Bot) -> ModlogStore:
@@ -742,8 +741,8 @@ async def create_note(
 
 async def _open_message_case(bot: commands.Bot, interaction: discord.Interaction, kind: str, message: discord.Message) -> None:
     guild = interaction.guild
-    if guild is None or not _is_admin(interaction.user):
-        await interaction.response.send_message("❌ Solo para administradores.", ephemeral=True)
+    if guild is None or not can(interaction.user, KIND_PERMISSIONS[kind]):
+        await interaction.response.send_message(DENIED, ephemeral=True)
         return
     store = _store(bot)
     problem = _log_channel_problem(guild, store)
@@ -785,8 +784,8 @@ def _register_context_menus(bot: commands.Bot) -> None:
         await _open_message_case(bot, interaction, KIND_EVIDENCE, message)
 
     async def view_record(interaction: discord.Interaction, user: discord.User | discord.Member) -> None:
-        if interaction.guild is None or not _is_admin(interaction.user):
-            await interaction.response.send_message("❌ Solo para administradores.", ephemeral=True)
+        if interaction.guild is None or not can(interaction.user, "mod.view"):
+            await interaction.response.send_message(DENIED, ephemeral=True)
             return
         pager = build_user_pager(bot, interaction.guild, interaction.user.id, user)
         await interaction.response.send_message(
@@ -795,8 +794,8 @@ def _register_context_menus(bot: commands.Bot) -> None:
 
     async def add_note(interaction: discord.Interaction, user: discord.User | discord.Member) -> None:
         guild = interaction.guild
-        if guild is None or not _is_admin(interaction.user):
-            await interaction.response.send_message("❌ Solo para administradores.", ephemeral=True)
+        if guild is None or not can(interaction.user, "mod.note"):
+            await interaction.response.send_message(DENIED, ephemeral=True)
             return
         problem = _log_channel_problem(guild, _store(bot))
         if problem:
@@ -875,9 +874,9 @@ class RemoveCaseView(discord.ui.View):
 def register_modlog_commands(bot: commands.Bot, noah_group: commands.Group) -> None:
     _register_context_menus(bot)
 
-    async def deny(ctx: commands.Context) -> bool:
-        if ctx.guild is None or not _is_admin(ctx.author):
-            await ctx.send("❌ Solo para administradores.")
+    async def deny(ctx: commands.Context, key: str) -> bool:
+        if ctx.guild is None or not can(ctx.author, key):
+            await ctx.send(DENIED)
             return True
         return False
 
@@ -891,7 +890,7 @@ def register_modlog_commands(bot: commands.Bot, noah_group: commands.Group) -> N
 
     @mod.command(name="config")
     async def mod_config(ctx: commands.Context, channel: discord.TextChannel | None = None) -> None:
-        if await deny(ctx):
+        if await deny(ctx, "mod.config"):
             return
         store = _store(ctx.bot)
         if channel is None:
@@ -915,7 +914,7 @@ def register_modlog_commands(bot: commands.Bot, noah_group: commands.Group) -> N
 
     @mod.command(name="flags")
     async def mod_flags(ctx: commands.Context, users: commands.Greedy[discord.User]) -> None:
-        if await deny(ctx):
+        if await deny(ctx, "mod.view"):
             return
         store = _store(ctx.bot)
         user_ids = [user.id for user in users] or None
@@ -943,14 +942,14 @@ def register_modlog_commands(bot: commands.Bot, noah_group: commands.Group) -> N
 
     @mod.command(name="user", aliases=["expediente"])
     async def mod_user(ctx: commands.Context, user: discord.User) -> None:
-        if await deny(ctx):
+        if await deny(ctx, "mod.view"):
             return
         pager = build_user_pager(ctx.bot, ctx.guild, ctx.author.id, user)
         await ctx.send(embed=pager.build_embed(), view=pager, allowed_mentions=NO_MENTIONS)
 
     @mod.command(name="notes")
     async def mod_notes(ctx: commands.Context, user: discord.User) -> None:
-        if await deny(ctx):
+        if await deny(ctx, "mod.view"):
             return
         pager = build_user_pager(
             ctx.bot,
@@ -964,7 +963,7 @@ def register_modlog_commands(bot: commands.Bot, noah_group: commands.Group) -> N
 
     @mod.command(name="case")
     async def mod_case(ctx: commands.Context, case_id: str) -> None:
-        if await deny(ctx):
+        if await deny(ctx, "mod.view"):
             return
         record_id = _parse_case_id(case_id)
         record = _store(ctx.bot).get_record(ctx.guild.id, record_id) if record_id else None
@@ -977,7 +976,7 @@ def register_modlog_commands(bot: commands.Bot, noah_group: commands.Group) -> N
 
     @mod.command(name="note")
     async def mod_note(ctx: commands.Context, user: discord.User, *, text: str = "") -> None:
-        if await deny(ctx):
+        if await deny(ctx, "mod.note"):
             return
         linked: discord.Message | None = None
         reference = ctx.message.reference
@@ -1006,7 +1005,7 @@ def register_modlog_commands(bot: commands.Bot, noah_group: commands.Group) -> N
 
     @mod.command(name="remove")
     async def mod_remove(ctx: commands.Context, case_id: str) -> None:
-        if await deny(ctx):
+        if await deny(ctx, "mod.remove"):
             return
         record_id = _parse_case_id(case_id)
         record = _store(ctx.bot).get_record(ctx.guild.id, record_id) if record_id else None

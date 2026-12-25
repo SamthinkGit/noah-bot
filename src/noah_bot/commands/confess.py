@@ -7,6 +7,7 @@ from discord.ext import commands
 from noah_bot.modules.bot_context import get_bot_context, is_guard_active
 from noah_bot.modules.confessions import ConfessionsStore
 from noah_bot.modules.help_ui import HelpEntry, HelpModule, HelpSection, register_help, send_help
+from noah_bot.modules.staff import DENIED, can
 
 CONFESS_COLOR = discord.Color.from_rgb(230, 126, 34)
 PANEL_BUTTON_ID = "noah:confess:open"
@@ -22,13 +23,6 @@ CHANNEL_CLEANUP_NOTICE_DELETE_AFTER = 30
 
 # Evita que dos publicaciones del panel a la vez dejen paneles duplicados.
 _panel_locks: dict[int, asyncio.Lock] = {}
-
-
-def _is_confess_admin(member: discord.abc.User) -> bool:
-    return (
-        isinstance(member, discord.Member)
-        and member.guild_permissions.administrator
-    )
 
 
 def _format_confession(text: str) -> str:
@@ -855,8 +849,8 @@ def register_confess_commands(bot: commands.Bot, noah_group: commands.Group) -> 
             await ctx.send("❌ Este comando solo funciona dentro de un servidor.")
             return
 
-        if not _is_confess_admin(ctx.author):
-            await ctx.send("❌ Solo los administradores pueden usar este comando.")
+        if not can(ctx.author, "confess.config"):
+            await ctx.send(DENIED)
             return
 
         store = get_bot_context(ctx.bot).confessions
@@ -921,8 +915,8 @@ def register_confess_commands(bot: commands.Bot, noah_group: commands.Group) -> 
             await _sticky_notice(ctx, "❌ Este comando solo funciona dentro de un servidor.")
             return
 
-        if not _is_confess_admin(ctx.author):
-            await _sticky_notice(ctx, "❌ Solo los administradores pueden usar este comando.")
+        if not can(ctx.author, "confess.sticky"):
+            await _sticky_notice(ctx, DENIED)
             return
 
         store = get_bot_context(ctx.bot).confessions
@@ -972,8 +966,8 @@ def register_confess_commands(bot: commands.Bot, noah_group: commands.Group) -> 
             await ctx.send(f"📏 Límite por persona: **{_limit_label(store.get_daily_limit(ctx.guild.id))}**.")
             return
 
-        if not _is_confess_admin(ctx.author):
-            await ctx.send("❌ Solo los administradores pueden usar este comando.")
+        if not can(ctx.author, "confess.limit"):
+            await ctx.send(DENIED)
             return
 
         try:

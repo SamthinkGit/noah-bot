@@ -5,7 +5,7 @@
 - Clic derecho en un mensaje → Aplicaciones → **Reacciones a rol**: añade o quita un rol
   a todos los que hayan reaccionado a ese mensaje.
 
-Hace falta *Gestionar roles* (o ser administrador) y, como en Discord, nadie puede tocar
+Hace falta *Gestionar roles* o que te lo den en `.noah staff` y, como en Discord, nadie puede tocar
 roles que estén a la altura o por encima del suyo.
 """
 
@@ -27,6 +27,7 @@ from noah_bot.modules.help_ui import (
     register_help,
     send_help,
 )
+from noah_bot.modules.staff import DENIED, can
 
 MENU_NAME = "Reacciones a rol"
 PANEL_COLOR = discord.Color.from_rgb(180, 108, 255)
@@ -34,7 +35,6 @@ PANEL_TIMEOUT = 600
 MEMBERS_PER_PAGE = 30
 PROGRESS_SECONDS = 4
 NO_MENTIONS = discord.AllowedMentions.none()
-DENIED = "❌ Necesitas el permiso *Gestionar roles*."
 
 HELP = register_help(
     HelpModule(
@@ -62,7 +62,7 @@ HELP = register_help(
                 ),
             ),
         ),
-        note="Hace falta Gestionar roles, y el rol debe estar por debajo del tuyo y del de Noah",
+        note="Hace falta Gestionar roles o permiso del dueño, y el rol debe estar por debajo del tuyo y del de Noah",
     )
 )
 
@@ -72,9 +72,7 @@ HELP = register_help(
 
 
 def _can_manage(user: discord.abc.User | None) -> bool:
-    return isinstance(user, discord.Member) and (
-        user.guild_permissions.administrator or user.guild_permissions.manage_roles
-    )
+    return isinstance(user, discord.Member) and can(user, "roles.manage")
 
 
 def role_problem(role: discord.Role, actor: discord.Member) -> str | None:

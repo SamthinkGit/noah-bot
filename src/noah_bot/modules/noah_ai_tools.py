@@ -30,6 +30,7 @@ from discord.http import Route
 
 from noah_bot.modules.ai_settings import LENGTHS, LOCAL_TZ, TOPICS, AiSettingsStore, local_now
 from noah_bot.modules.voice_social import format_duration
+from noah_bot.modules.staff import is_listed_staff
 
 _log = logging.getLogger(__name__)
 
@@ -1369,6 +1370,9 @@ async def tool_info_servidor(ctx: ToolContext, args: dict[str, Any], step: Step)
     lines.append("Admins: " + (", ".join(_name(member) for member in admins[:15]) or "ninguno"))
     if mods:
         lines.append("Moderadores: " + ", ".join(_name(member) for member in mods[:15]))
+    listed = [member for member in guild.members if is_listed_staff(member) and member not in admins]
+    if listed:
+        lines.append("Staff (elegido en `.noah staff`): " + ", ".join(_name(member) for member in listed[:15]))
     if staff_roles:
         lines.append("Roles de staff: " + ", ".join(staff_roles[:10]))
     lines += [

@@ -12,6 +12,7 @@ from noah_bot.modules.discord_formatter import (
 )
 from noah_bot.modules.waifu_game import DOJO_CHARGE_SECONDS, Waifu
 from noah_bot.modules.help_ui import HelpEntry, HelpModule, HelpSection, register_help, send_help
+from noah_bot.modules.staff import DENIED, can
 
 
 HELP = register_help(
@@ -858,8 +859,8 @@ def register_waifu_commands(noah_group: commands.Group) -> None:
     async def forcedojo(ctx: commands.Context) -> None:
         context = get_bot_context(ctx.bot)
 
-        if not ctx.author.guild_permissions.administrator:
-            await ctx.send("❌ Solo un administrador puede usar este comando.")
+        if not can(ctx.author, "waifu.forcedojo"):
+            await ctx.send(DENIED)
             return
 
         result = context.waifu_manager.spawn_dojo(force=True)

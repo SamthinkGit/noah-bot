@@ -7,6 +7,7 @@ from noah_bot.modules.bot_context import get_bot_context
 from noah_bot.modules.daily_stats import overlap_seconds_for_current_day
 from noah_bot.modules.discord_formatter import EmbedTable
 from noah_bot.modules.help_ui import HelpEntry, HelpModule, HelpSection, register_help, send_help
+from noah_bot.modules.staff import DENIED, can
 
 # El ranking va en la descripción del embed (4096 caracteres): 50 filas caben con margen.
 MAX_TOP = 50
@@ -43,13 +44,6 @@ def _format_timestamp(iso_value: str | None) -> str:
         return "-"
 
     return f"<t:{timestamp}:R>"
-
-
-def _can_manage_vc_settings(member: discord.Member) -> bool:
-    if member.guild_permissions.administrator:
-        return True
-
-    return any(role.name == "Funcionarios" for role in member.roles)
 
 
 def _is_listening(state: discord.VoiceState) -> bool:
@@ -447,10 +441,8 @@ def register_vc_stats_commands(bot: commands.Bot, noah_group: commands.Group) ->
         member: discord.Member,
         minutes: int,
     ) -> None:
-        if not _can_manage_vc_settings(ctx.author):
-            await ctx.send(
-                "❌ Solo administradores o el rol `Funcionarios` pueden usar este comando."
-            )
+        if not can(ctx.author, "vc.setminutes"):
+            await ctx.send(DENIED)
             return
 
         context = get_bot_context(ctx.bot)
@@ -475,10 +467,8 @@ def register_vc_stats_commands(bot: commands.Bot, noah_group: commands.Group) ->
 
     @vc.command()
     async def startleveling(ctx: commands.Context, hours_requisite: float) -> None:
-        if not _can_manage_vc_settings(ctx.author):
-            await ctx.send(
-                "❌ Solo administradores o el rol `Funcionarios` pueden usar este comando."
-            )
+        if not can(ctx.author, "vc.startleveling"):
+            await ctx.send(DENIED)
             return
 
         if hours_requisite <= 0:
@@ -499,10 +489,8 @@ def register_vc_stats_commands(bot: commands.Bot, noah_group: commands.Group) ->
         ctx: commands.Context,
         channel: discord.abc.GuildChannel,
     ) -> None:
-        if not _can_manage_vc_settings(ctx.author):
-            await ctx.send(
-                "❌ Solo administradores o el rol `Funcionarios` pueden usar este comando."
-            )
+        if not can(ctx.author, "vc.banchannel"):
+            await ctx.send(DENIED)
             return
 
         if not isinstance(channel, (discord.VoiceChannel, discord.StageChannel)):
@@ -543,10 +531,8 @@ def register_vc_stats_commands(bot: commands.Bot, noah_group: commands.Group) ->
         ctx: commands.Context,
         channel: discord.TextChannel,
     ) -> None:
-        if not _can_manage_vc_settings(ctx.author):
-            await ctx.send(
-                "❌ Solo administradores o el rol `Funcionarios` pueden usar este comando."
-            )
+        if not can(ctx.author, "vc.alertmessages"):
+            await ctx.send(DENIED)
             return
 
         context = get_bot_context(ctx.bot)
@@ -563,10 +549,8 @@ def register_vc_stats_commands(bot: commands.Bot, noah_group: commands.Group) ->
 
     @vc.command()
     async def testalert(ctx: commands.Context) -> None:
-        if not _can_manage_vc_settings(ctx.author):
-            await ctx.send(
-                "❌ Solo administradores o el rol `Funcionarios` pueden usar este comando."
-            )
+        if not can(ctx.author, "vc.testalert"):
+            await ctx.send(DENIED)
             return
 
         context = get_bot_context(ctx.bot)

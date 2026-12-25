@@ -20,6 +20,7 @@ from noah_bot.modules.slash_command import (
     trigger_slash_command,
 )
 from noah_bot.modules.help_ui import HelpEntry, HelpModule, HelpSection, register_help, send_help
+from noah_bot.modules.staff import DENIED, can
 
 
 GUARD_PAUSE_SECONDS = 300
@@ -48,10 +49,6 @@ HELP = register_help(
         ),
     )
 )
-
-
-def _is_autobump_admin(author: discord.abc.User) -> bool:
-    return isinstance(author, discord.Member) and author.guild_permissions.administrator
 
 
 async def _resolve_channel(
@@ -191,8 +188,8 @@ def register_autobump_commands(bot: commands.Bot, noah_group: commands.Group) ->
             await ctx.send("❌ Este comando solo funciona dentro de un servidor.")
             return
 
-        if not _is_autobump_admin(ctx.author):
-            await ctx.send("❌ Solo los administradores pueden usar el autobump.")
+        if not can(ctx.author, "autobump.start"):
+            await ctx.send(DENIED)
             return
 
         context = get_bot_context(ctx.bot)
@@ -247,8 +244,8 @@ def register_autobump_commands(bot: commands.Bot, noah_group: commands.Group) ->
             await ctx.send("❌ Este comando solo funciona dentro de un servidor.")
             return
 
-        if not _is_autobump_admin(ctx.author):
-            await ctx.send("❌ Solo los administradores pueden usar el autobump.")
+        if not can(ctx.author, "autobump.stop"):
+            await ctx.send(DENIED)
             return
 
         context = get_bot_context(ctx.bot)
@@ -265,8 +262,8 @@ def register_autobump_commands(bot: commands.Bot, noah_group: commands.Group) ->
             await ctx.send("❌ Este comando solo funciona dentro de un servidor.")
             return
 
-        if not _is_autobump_admin(ctx.author):
-            await ctx.send("❌ Solo los administradores pueden usar el autobump.")
+        if not can(ctx.author, "autobump.debug"):
+            await ctx.send(DENIED)
             return
 
         context = get_bot_context(ctx.bot)

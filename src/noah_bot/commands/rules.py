@@ -30,6 +30,7 @@ from noah_bot.modules.help_ui import (
 )
 from noah_bot.modules.ruleboard_emojis import ICON_LABELS, RuleboardEmojis
 from noah_bot.modules.rules import DEFAULT_COLOR, TEXT_FIELDS, RulesError, RulesStore
+from noah_bot.modules.staff import DENIED, can
 
 TEXT_LIMIT = 4000  # límite de Discord para el texto de un mensaje con componentes V2
 RULE_LIMIT = 300
@@ -83,13 +84,6 @@ HELP = register_help(
 
 def _store(bot: commands.Bot | discord.Client) -> RulesStore:
     return get_bot_context(bot).rules
-
-
-def _can_manage(user: discord.abc.User) -> bool:
-    if not isinstance(user, discord.Member):
-        return False
-    perms = user.guild_permissions
-    return user.id == user.guild.owner_id or perms.administrator or perms.manage_guild
 
 
 def _looks_like_emoji(token: str) -> bool:
@@ -428,8 +422,8 @@ class RuleboardConfigView(discord.ui.LayoutView):
     # ---------- control de acceso ----------
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if not _can_manage(interaction.user):
-            await interaction.response.send_message("❌ Solo los admins pueden gestionar las normas.", ephemeral=True)
+        if not can(interaction.user, "ruleboard.config"):
+            await interaction.response.send_message(DENIED, ephemeral=True)
             return False
         return True
 
@@ -778,8 +772,8 @@ def register_rules_commands(bot: commands.Bot, noah_group: commands.Group) -> No
     async def ruleboard_config(ctx: commands.Context) -> None:
         if ctx.guild is None:
             return
-        if not _can_manage(ctx.author):
-            await ctx.send("❌ Solo los admins pueden gestionar las normas.")
+        if not can(ctx.author, "ruleboard.config"):
+            await ctx.send(DENIED)
             return
         async with ctx.typing():
             # La primera vez sube los iconos y el logo como emojis de la aplicación.

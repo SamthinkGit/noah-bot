@@ -8,18 +8,12 @@ from noah_bot.commands.presentations import build_presentation_embed, find_prese
 from noah_bot.modules.bot_context import get_bot_context
 from noah_bot.modules.rrpp import RrppStore
 from noah_bot.modules.help_ui import HelpEntry, HelpModule, HelpSection, register_help, send_help
+from noah_bot.modules.staff import DENIED, can
 
 
 SELECT_LIMIT = 25
 FIELD_LIMIT = 1024
 RRPP_COLOR = discord.Color.from_rgb(235, 69, 158)
-
-
-def is_rrpp_admin(member: discord.abc.User) -> bool:
-    return (
-        isinstance(member, discord.Member)
-        and member.guild_permissions.administrator
-    )
 
 
 def _emoji_matches(stored: str, emoji: discord.PartialEmoji) -> bool:
@@ -462,8 +456,8 @@ def register_rrpp_commands(bot: commands.Bot, noah_group: commands.Group) -> com
             await ctx.send("❌ Este comando solo funciona dentro de un servidor.")
             return False
 
-        if not is_rrpp_admin(ctx.author):
-            await ctx.send("❌ Solo los administradores pueden usar este comando.")
+        if not can(ctx.author, "rrpp.config"):
+            await ctx.send(DENIED)
             return False
 
         return True

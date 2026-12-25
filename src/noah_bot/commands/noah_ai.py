@@ -47,6 +47,7 @@ from noah_bot.modules.noah_ai_tools import (
     tools_for,
 )
 from noah_bot.modules.help_ui import HelpEntry, HelpModule, HelpSection, register_help, send_help
+from noah_bot.modules.staff import DENIED, can
 
 _log = logging.getLogger(__name__)
 
@@ -103,7 +104,8 @@ def _agent_for(bot: commands.Bot | discord.Client) -> NoahAgent:
 
 
 def _is_admin(user: discord.abc.User) -> bool:
-    return isinstance(user, discord.Member) and user.guild_permissions.administrator
+    """Modo admin en los chats: sin límite y con acceso a cualquier canal."""
+    return isinstance(user, discord.Member) and can(user, "ai.full")
 
 
 def _quota_text(settings: AiSettingsStore, guild_id: int, member: discord.Member) -> str:
@@ -459,7 +461,7 @@ class CloseChatButton(discord.ui.DynamicItem[discord.ui.Button], template=r"noah
         if data is None:
             await interaction.response.send_message("❌ Este chat ya no está registrado.", ephemeral=True)
             return
-        if interaction.user.id != data.get("owner_id") and not _is_admin(interaction.user):
+        if interaction.user.id != data.get("owner_id") and not can(interaction.user, "ai.chats"):
             await interaction.response.send_message("Solo quien abrió el chat (o un admin) puede cerrarlo.", ephemeral=True)
             return
         if data.get("closed"):
@@ -1306,15 +1308,15 @@ def register_ai_commands(bot: commands.Bot, noah_group: commands.Group) -> None:
         if ctx.guild is None:
             await ctx.send("❌ Este comando solo funciona dentro de un servidor.")
             return
-        if not _is_admin(ctx.author):
-            await ctx.send("❌ Solo los admins pueden configurar Noah AI.")
+        if not can(ctx.author, "ai.config"):
+            await ctx.send(DENIED)
             return
         await ctx.send(view=AiConfigView(bot, ctx.guild, ctx.author.id), allowed_mentions=NONE)
 
     @ai.command(name="chats", aliases=["hilos"])
     async def ai_chats(ctx: commands.Context) -> None:
-        if ctx.guild is None or not _is_admin(ctx.author):
-            await ctx.send("❌ Solo los admins pueden ver los chats de Noah AI.")
+        if ctx.guild is None or not can(ctx.author, "ai.chats"):
+            await ctx.send(DENIED)
             return
         await ctx.send(
             f"**Últimos chats de Noah AI**\n{_threads_list_text(ctx.guild, _settings(bot))}",

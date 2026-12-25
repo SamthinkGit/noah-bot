@@ -46,6 +46,7 @@ from noah_bot.modules import gachapon_profile as gpro
 from noah_bot.modules import gachapon_rewards as rw
 from noah_bot.modules.bot_context import get_bot_context
 from noah_bot.modules.help_ui import HelpEntry, HelpModule, HelpSection, register_help, send_help
+from noah_bot.modules.staff import DENIED, can
 
 log = logging.getLogger(__name__)
 NO_MENTIONS = discord.AllowedMentions.none()
@@ -151,11 +152,8 @@ def _store(bot: discord.Client) -> gp.GachaponStore:
     return get_bot_context(bot).gachapon  # type: ignore[attr-defined]
 
 
-def _is_admin(user: discord.abc.User | None) -> bool:
-    if not isinstance(user, discord.Member):
-        return False
-    perms = user.guild_permissions
-    return user.id == user.guild.owner_id or perms.administrator or perms.manage_guild
+def _is_admin(user: discord.abc.User | None, key: str = "admin") -> bool:
+    return isinstance(user, discord.Member) and can(user, f"gachapon.{key}")
 
 
 def _color(hex_value: str) -> discord.Color:
@@ -1494,6 +1492,7 @@ def _often(chance: float) -> str:
 # Tipos: feature (algo nuevo), change (cambia cómo funciona), balance (pagos y precios), fix (arreglo).
 CHANGELOG: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     ("v1.6 · 25 dic 2026", (
+        ("feature", "Los comandos de admin del gachapon se pueden dar al staff, o quitar a los admins, uno a uno en `.noah staff`."),
         ("change", "Blackjack: si el crupier tiene blackjack de salida ya no se dice al repartir; juegas tu mano y se descubre al final (gana a todo salvo a otro blackjack de salida)."),
         ("change", "En la cinta, la casilla del Boosted Ticket pone «BOOSTED» en vez de «×10», para no confundirla con el 10 o nada."),
         ("fix", "La tirada gratis del día se puede usar aunque tengas tiradas de cinta: va primero y no gasta ninguna de las tuyas."),
@@ -3802,7 +3801,7 @@ class ThingsView(discord.ui.LayoutView):
         return _store(self.bot)
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.user.id != self.owner_id or not _is_admin(interaction.user):
+        if interaction.user.id != self.owner_id or not _is_admin(interaction.user, "cosmetic"):
             await _ephemeral(interaction, "Este menú es de quien lo abrió (y solo para admins).")
             return False
         return True
@@ -4154,7 +4153,7 @@ def register_gachapon_commands(bot: commands.Bot, noah_group: commands.Group) ->
         if ctx.guild is None:
             return
         if not _is_admin(ctx.author):
-            await ctx.send("❌ Solo los admins pueden configurar el gachapon.")
+            await ctx.send(DENIED)
             return
         await ctx.send(view=AdminOpenView(bot))
 
@@ -4189,8 +4188,8 @@ def register_gachapon_commands(bot: commands.Bot, noah_group: commands.Group) ->
     async def winners(ctx: commands.Context) -> None:
         if ctx.guild is None:
             return
-        if not _is_admin(ctx.author):
-            await ctx.send("❌ Solo los admins pueden ver esto.")
+        if not _is_admin(ctx.author, "winners"):
+            await ctx.send(DENIED)
             return
         store = _store(bot)
         cfg = store.config(ctx.guild.id)
@@ -4206,8 +4205,8 @@ def register_gachapon_commands(bot: commands.Bot, noah_group: commands.Group) ->
         """Quita un objeto, etiqueta o cosmético a una persona (`@persona`) o a todos (`todos`)."""
         if ctx.guild is None:
             return
-        if not _is_admin(ctx.author):
-            await ctx.send("❌ Solo los admins pueden quitar cosas.")
+        if not _is_admin(ctx.author, "quitar"):
+            await ctx.send(DENIED)
             return
         usage = "Usa `.nachapon quitar <nombre> @persona` o `.nachapon quitar <nombre> todos`, p. ej. `.nachapon quitar Pikachu todos`."
         members = ctx.message.mentions
@@ -4311,8 +4310,8 @@ def register_gachapon_commands(bot: commands.Bot, noah_group: commands.Group) ->
         """Ajuste manual de ecos (solo admins): +50 suma, -20 resta, =300 fija."""
         if ctx.guild is None:
             return
-        if not _is_admin(ctx.author):
-            await ctx.send("❌ Solo los admins pueden ajustar ecos.")
+        if not _is_admin(ctx.author, "coins"):
+            await ctx.send(DENIED)
             return
         store = _store(bot)
         if member is None:
@@ -4339,8 +4338,8 @@ def register_gachapon_commands(bot: commands.Bot, noah_group: commands.Group) ->
         """Dar o quitar cosméticos a mano (solo admins). Sin acción, lista lo que tiene."""
         if ctx.guild is None:
             return
-        if not _is_admin(ctx.author):
-            await ctx.send("❌ Solo los admins pueden dar o quitar cosméticos y objetos.")
+        if not _is_admin(ctx.author, "cosmetic"):
+            await ctx.send(DENIED)
             return
         usage = "Usa `.nachapon cosmetic` para el menú, o `.nachapon cosmetic @persona give Marco Laurel` / `take Marco Laurel`."
         if member is None:
@@ -4382,8 +4381,8 @@ def register_gachapon_commands(bot: commands.Bot, noah_group: commands.Group) ->
         """Día en que empieza la nueva temporada (solo admins)."""
         if ctx.guild is None:
             return
-        if not _is_admin(ctx.author):
-            await ctx.send("❌ Solo los admins pueden cambiar la temporada.")
+        if not _is_admin(ctx.author, "season"):
+            await ctx.send(DENIED)
             return
         store = _store(bot)
         current = store.season(ctx.guild.id)

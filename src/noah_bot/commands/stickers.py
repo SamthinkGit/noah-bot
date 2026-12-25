@@ -20,6 +20,7 @@ from noah_bot.modules.bot_context import get_bot_context, is_guard_active
 from noah_bot.modules.help_ui import HelpEntry, HelpModule, HelpSection, register_help, send_help
 from noah_bot.modules.sticker_banner import render_music_banner
 from noah_bot.modules.stickers import StickersStore
+from noah_bot.modules.staff import DENIED, can
 
 STICKY_DELAY = 5.0  # segundos de calma antes de volver a bajar el sticker
 NO_MENTIONS = discord.AllowedMentions.none()
@@ -147,13 +148,6 @@ def _sticker_key(raw: str) -> str:
 
 def _store(bot: discord.Client) -> StickersStore:
     return get_bot_context(bot).stickers
-
-
-def _can_manage(user: discord.abc.User) -> bool:
-    if not isinstance(user, discord.Member):
-        return False
-    perms = user.guild_permissions
-    return user.id == user.guild.owner_id or perms.administrator or perms.manage_guild
 
 
 def _channel(guild: discord.Guild, channel_id: int) -> StickerChannel | None:
@@ -325,8 +319,8 @@ def register_stickers_commands(bot: commands.Bot, noah_group: commands.Group) ->
     async def stickers_set(ctx: commands.Context, sticker: str, channel: StickerChannel | None = None) -> None:
         if ctx.guild is None:
             return
-        if not _can_manage(ctx.author):
-            await ctx.send("❌ Solo los admins pueden gestionar los stickers.")
+        if not can(ctx.author, "stickers.set"):
+            await ctx.send(DENIED)
             return
         key = _sticker_key(sticker)
         if key not in STICKERS:
@@ -359,8 +353,8 @@ def register_stickers_commands(bot: commands.Bot, noah_group: commands.Group) ->
     async def stickers_remove(ctx: commands.Context, channel: StickerChannel | None = None) -> None:
         if ctx.guild is None:
             return
-        if not _can_manage(ctx.author):
-            await ctx.send("❌ Solo los admins pueden gestionar los stickers.")
+        if not can(ctx.author, "stickers.remove"):
+            await ctx.send(DENIED)
             return
         target = channel or ctx.channel
         entry = _store(bot).remove(ctx.guild.id, target.id)

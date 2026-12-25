@@ -27,7 +27,6 @@ import discord
 from discord.ext import commands
 
 from noah_bot.commands.billboard import (
-    _is_admin,
     _local,
     _mark_transient,
     _truncate,
@@ -50,6 +49,7 @@ from noah_bot.modules.council import (
     winners,
 )
 from noah_bot.modules.help_ui import HelpEntry, HelpModule, HelpSection, register_help, send_help
+from noah_bot.modules.staff import DENIED, can
 
 _log = logging.getLogger(__name__)
 
@@ -141,10 +141,10 @@ def _council_channel(
 
 
 def _can_manage(member: discord.abc.User, store: CouncilStore) -> bool:
-    """Admins que no estén excluidos del consejo activo."""
-    if not _is_admin(member):
+    """Quien tenga el permiso y no esté excluido del consejo activo."""
+    if not can(member, "council.manage"):
         return False
-    return member.id not in store.excluded_ids(member.guild.id)  # type: ignore[union-attr]
+    return isinstance(member, discord.Member) and member.id not in store.excluded_ids(member.guild.id)
 
 
 def _can_vote(member: discord.abc.User, store: CouncilStore, active: dict[str, Any]) -> bool:
@@ -292,7 +292,7 @@ async def _check_manager(interaction: discord.Interaction, *, needs_active: bool
     store = _store(interaction.client)
     if guild is None or not _can_manage(interaction.user, store):
         await _reply_private(
-            interaction, "❌ Solo los admins (que no estén excluidos) pueden gestionar el consejo."
+            interaction, "❌ No tienes permiso para gestionar el consejo (o estás excluido)."
         )
         return False
     if needs_active and store.get_active(guild.id) is None:
@@ -1330,7 +1330,7 @@ async def _poll_action(
     if not _can_manage(interaction.user, store):
         what = "ver quién votó qué" if action == "votes" else "cerrar el poll"
         await interaction.response.send_message(
-            f"🔒 Solo los admins pueden {what}. Tu voto es anónimo para el resto del consejo.",
+            f"🔒 No tienes permiso para {what}. Tu voto es anónimo para el resto del consejo.",
             ephemeral=True,
         )
         return
@@ -2312,7 +2312,7 @@ def register_council_commands(bot: commands.Bot, noah_group: commands.Group) -> 
             return False
         store = _store(ctx.bot)
         if not _can_manage(ctx.author, store):
-            await _notice(ctx, "❌ Solo los administradores pueden usar este comando.")
+            await _notice(ctx, DENIED)
             return False
         if needs_active and store.get_active(ctx.guild.id) is None:
             await _notice(ctx, "❌ No hay ningún consejo abierto. Ábrelo con `.noah council init`.")
@@ -2332,8 +2332,8 @@ def register_council_commands(bot: commands.Bot, noah_group: commands.Group) -> 
         if ctx.guild is None:
             await ctx.send("❌ Este comando solo funciona dentro de un servidor.")
             return
-        if not _is_admin(ctx.author):
-            await ctx.send("❌ Solo los administradores pueden usar este comando.")
+        if not can(ctx.author, "council.config"):
+            await ctx.send(DENIED)
             return
         view = CouncilConfigView(ctx.guild, _store(ctx.bot), ctx.author.id)
         view.message = await ctx.send(view=view, allowed_mentions=discord.AllowedMentions.none())

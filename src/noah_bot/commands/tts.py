@@ -11,6 +11,7 @@ from noah_bot.modules.bot_context import get_bot_context, is_guard_active
 from noah_bot.modules.discord_formatter import EmbedTable
 from noah_bot.modules.tts import text_to_speech
 from noah_bot.modules.help_ui import HelpEntry, HelpModule, HelpSection, register_help, send_help
+from noah_bot.modules.staff import DENIED, can
 
 
 GREET_MESSAGES = (
@@ -94,9 +95,9 @@ HELP = register_help(
                 "Voces",
                 (
                     HelpEntry(".noah tts showvoices", "Voces disponibles y cuál está activa."),
-                    HelpEntry(".noah tts setvoice <nombre>", "Cambia la voz activa."),
-                    HelpEntry(".noah tts addvoice <voice_id> <nombre>", "Añade una voz de ElevenLabs."),
-                    HelpEntry(".noah tts delvoice <nombre>", "Borra una voz."),
+                    HelpEntry(".noah tts setvoice <nombre>", "Cambia la voz activa.", staff=True),
+                    HelpEntry(".noah tts addvoice <voice_id> <nombre>", "Añade una voz de ElevenLabs.", staff=True),
+                    HelpEntry(".noah tts delvoice <nombre>", "Borra una voz.", staff=True),
                 ),
             ),
         ),
@@ -140,6 +141,9 @@ def register_tts_commands(bot: commands.Bot, noah_group: commands.Group) -> None
 
     @tts.command()
     async def addvoice(ctx: commands.Context, voice_id: str, *, name: str) -> None:
+        if not can(ctx.author, "tts.addvoice"):
+            await ctx.send(DENIED)
+            return
         context = get_bot_context(ctx.bot)
         if not context.tts_voices.add_voice(voice_id=voice_id, name=name):
             await ctx.send("❌ Invalid params. Use `.noah tts addvoice <voiceid> <name>`.")
@@ -149,6 +153,9 @@ def register_tts_commands(bot: commands.Bot, noah_group: commands.Group) -> None
 
     @tts.command()
     async def delvoice(ctx: commands.Context, *, name: str) -> None:
+        if not can(ctx.author, "tts.delvoice"):
+            await ctx.send(DENIED)
+            return
         context = get_bot_context(ctx.bot)
         deleted = context.tts_voices.delete_voice(name=name)
         if not deleted:
@@ -162,6 +169,9 @@ def register_tts_commands(bot: commands.Bot, noah_group: commands.Group) -> None
 
     @tts.command()
     async def setvoice(ctx: commands.Context, *, name: str) -> None:
+        if not can(ctx.author, "tts.setvoice"):
+            await ctx.send(DENIED)
+            return
         context = get_bot_context(ctx.bot)
         changed = context.tts_voices.set_active_voice(name=name)
         if not changed:

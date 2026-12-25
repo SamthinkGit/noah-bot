@@ -13,11 +13,12 @@ from discord.ext import commands
 from discord.http import Route
 
 from noah_bot.commands.presentations import find_presentation
-from noah_bot.commands.rrpp import RRPP_COLOR, is_rrpp_admin
+from noah_bot.commands.rrpp import RRPP_COLOR
 from noah_bot.modules.bot_context import get_bot_context
 from noah_bot.modules.inspect_card import Badge, CardData, Stat, render_card
 from noah_bot.modules.rrpp import RrppStore
 from noah_bot.modules.voice_social import format_duration
+from noah_bot.modules.staff import can
 
 _log = logging.getLogger(__name__)
 
@@ -1044,14 +1045,14 @@ def register_rrpp_inspect_commands(bot: commands.Bot, rrpp_group: commands.Group
             return
 
         store = get_bot_context(ctx.bot).rrpp
-        if not (_is_rrpp(ctx.author, store) or is_rrpp_admin(ctx.author)):
-            await ctx.send("❌ Solo los RRPP y los administradores pueden usar este comando.")
+        if not (_is_rrpp(ctx.author, store) or can(ctx.author, "rrpp.inspect")):
+            await ctx.send("❌ Solo pueden usar este comando los RRPP y quien tenga permiso.")
             return
 
         none = discord.AllowedMentions.none()
         message = await ctx.send(view=_loading_view(_loading_text(user, None, 0)), allowed_mentions=none)
         view = await InspectView.create(
-            ctx.bot, ctx.guild, ctx.author.id, user, is_admin=is_rrpp_admin(ctx.author)
+            ctx.bot, ctx.guild, ctx.author.id, user, is_admin=can(ctx.author, "rrpp.inspect")
         )
         view.message = message
         await message.edit(view=view, attachments=view.files, allowed_mentions=none)

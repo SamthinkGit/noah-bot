@@ -24,6 +24,7 @@ from noah_bot.modules.guard import (
     score_suspect,
 )
 from noah_bot.modules.help_ui import HelpEntry, HelpModule, HelpSection, register_help, send_help
+from noah_bot.modules.staff import can, can_any, is_admin
 
 
 _log = logging.getLogger("discord.ext.commands.bot")
@@ -93,10 +94,26 @@ def is_guard_staff(member: discord.abc.User, config: dict[str, Any]) -> bool:
         return False
     if member.id == member.guild.owner_id or member.guild_permissions.administrator:
         return True
+    if can_any(member, "guard"):
+        return True  # si puede manejar Guard, no puede quedarse encerrado por él
+    return _is_authorized(member, config)
+
+
+def _is_authorized(member: discord.Member, config: dict[str, Any]) -> bool:
+    """Está en la lista propia de `.noah guard config`."""
     if member.id in config["users"]:
         return True
     role_ids = set(config["roles"])
     return any(role.id in role_ids for role in member.roles)
+
+
+def can_use_guard(member: discord.abc.User, config: dict[str, Any], key: str | None) -> bool:
+    """`key` es el permiso del comando; sin él, basta con poder usar alguno."""
+    if can(member, key) if key is not None else can_any(member, "guard"):
+        return True
+    if not isinstance(member, discord.Member) or is_admin(member):
+        return False  # a un admin se le ha quitado: estar en la lista de Guard no se lo devuelve
+    return _is_authorized(member, config)
 
 
 @dataclass(slots=True)
@@ -2139,11 +2156,14 @@ def register_guard_commands(bot: commands.Bot, noah_group: commands.Group) -> No
             await ctx.send(embed=_error_embed("Este comando solo funciona dentro de un servidor."))
             return False
 
+        # `noah guard ban` → guard.ban; todo lo de dentro de `guard config` es guard.config.
+        path = ctx.command.qualified_name.split()[2:]
+        key = f"guard.{path[0]}" if path and path[0] != "help" else None
         config = get_bot_context(ctx.bot).guard.get_config(ctx.guild.id)
-        if not is_guard_staff(ctx.author, config):
+        if not can_use_guard(ctx.author, config, key):
             await ctx.send(
                 embed=_error_embed(
-                    "Solo la administración y los usuarios autorizados pueden usar Noah Guard."
+                    "No tienes permiso para usar esto de Noah Guard."
                 )
             )
             return False

@@ -11,6 +11,7 @@ from noah_bot.modules.bot_context import get_bot_context, is_guard_active
 from noah_bot.modules.discord_formatter import WaifuClaimFormatter
 from noah_bot.modules.send_message import send_message
 from noah_bot.modules.jarvis import create_jarvis_gif
+from noah_bot.modules.staff import DENIED, can
 
 CLAIM_REGEX = re.compile(
     r"Congrats,\s+(<@!?\d+>|@.+?)\s+you claimed a\s+\[(.*?)\]\s+(.*?)!",
@@ -90,6 +91,9 @@ def register_core_commands(bot: commands.Bot) -> None:
 
     @bot.command()
     async def debug_history(ctx: commands.Context) -> None:
+        if not can(ctx.author, "general.debug_history"):
+            await ctx.send(DENIED)
+            return
         channel = ctx.channel
         messages = [message async for message in channel.history(limit=None)]
         text = [message.content for message in messages]

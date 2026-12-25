@@ -18,6 +18,7 @@ from noah_bot.modules.discord_formatter import (
 )
 from noah_bot.modules.send_message import delete_message, send_message
 from noah_bot.modules.help_ui import HelpEntry, HelpModule, HelpSection, register_help, send_help
+from noah_bot.modules.staff import DENIED, can
 
 
 MEDIA_DIR = Path(__file__).resolve().parents[3] / "media"
@@ -227,13 +228,6 @@ def _normalize_waifu_identifier(value: str) -> str:
 
 def _display_name_for_user(user: discord.abc.User) -> str:
     return getattr(user, "display_name", getattr(user, "name", str(user.id)))
-
-
-def _can_manage_autogami_chests(member: discord.Member) -> bool:
-    if member.guild_permissions.administrator:
-        return True
-
-    return any(role.name == "Funcionarios" for role in member.roles)
 
 
 def _iter_embed_text_parts(embed: discord.Embed) -> list[str]:
@@ -1531,13 +1525,8 @@ def register_autogami_commands(bot: commands.Bot, noah_group: commands.Group) ->
             await ctx.send("❌ Este comando solo funciona dentro de un servidor.")
             return
 
-        if (
-            not isinstance(ctx.author, discord.Member)
-            or not _can_manage_autogami_chests(ctx.author)
-        ):
-            await ctx.send(
-                "❌ Solo administradores o el rol `Funcionarios` pueden usar este comando."
-            )
+        if not can(ctx.author, "autogami.chestconfig"):
+            await ctx.send(DENIED)
             return
 
         context = get_bot_context(ctx.bot)
