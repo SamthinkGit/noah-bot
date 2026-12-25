@@ -7,8 +7,11 @@ puede activar o desactivar por separado para los admins y para el staff desde `.
 - Admins: todo activado mientras no se les quite.
 - Staff (personas y roles elegidos en el panel): todo desactivado hasta que se les dé.
 
-Un permiso nuevo en `PERMISSIONS` aparece solo en el panel y en la ayuda. Los comandos que
-solo son del dueño de Noah (shell, `confess who`, `autogami vault`) no están aquí a propósito.
+Lo que no tiene ni admins ni staff es «solo del dueño». Los permisos con `bot_owner` empiezan
+así y son del dueño de Noah, no del servidor: solo él los ve en el panel y los reparte.
+
+Un permiso nuevo en `PERMISSIONS` aparece solo en el panel y en la ayuda. `autogami vault`
+no está aquí a propósito: enseña tokens con los que se entra en cuentas de otras personas.
 
 Los módulos preguntan con `can(user, "modulo.permiso")`, sin necesitar el bot.
 """
@@ -43,6 +46,7 @@ class Permission:
     # Permisos de Discord que cuentan como «admin» para esto (basta con uno).
     admin_perms: tuple[str, ...] = _ADMINISTRATOR
     context_menu: bool = False  # también está en clic derecho → Aplicaciones
+    bot_owner: bool = False  # del dueño de Noah; apagado para los admins mientras él no lo dé
 
     @property
     def module(self) -> str:
@@ -56,8 +60,9 @@ def _p(
     *commands: str,
     admin: tuple[str, ...] = _ADMINISTRATOR,
     menu: bool = False,
+    bot_owner: bool = False,
 ) -> Permission:
-    return Permission(key, label, text, tuple(f"noah {name}" for name in commands), admin, menu)
+    return Permission(key, label, text, tuple(f"noah {name}" for name in commands), admin, menu, bot_owner)
 
 
 # Módulos del panel, en orden: clave → (emoji, nombre).
@@ -81,6 +86,7 @@ MODULES: dict[str, tuple[str, str]] = {
     "ruleboard": ("📜", "Normas"),
     "stickers": ("📌", "Stickers"),
     "rrpp": ("🤝", "RRPP"),
+    "shell": ("🖥️", "Shell"),
 }
 
 PERMISSIONS: dict[str, Permission] = {
@@ -128,6 +134,9 @@ PERMISSIONS: dict[str, Permission] = {
         _p("confess.config", "confess config", "Canales y panel de confesiones", "confess config"),
         _p("confess.sticky", "confess sticky", "Panel fijo abajo del todo", "confess sticky"),
         _p("confess.limit", "confess limit", "Límite diario por persona", "confess limit"),
+        _p("confess.who", "confess who", "Ver quién escribió cada confesión", "confess who", bot_owner=True),
+        _p("shell.use", "shell init / stop / status", "Leer el servidor entero desde la terminal",
+           "shell init", "shell stop", "shell status", bot_owner=True),
         _p("billboard.edit", "billboard edit", "Editar la cartelera (además del rol editor)", "billboard edit"),
         _p("billboard.config", "billboard config", "Canal del panel y rol editor", "billboard config"),
         _p("sports.edit", "sports edit", "Editar los eventos (además del rol editor)", "sports edit"),
@@ -145,6 +154,8 @@ PERMISSIONS: dict[str, Permission] = {
         _p("presentations.sticky", "presentations sticky", "Mensaje fijo con la plantilla", "presentations sticky"),
         _p("presentations.status", "presentations status", "Ver la configuración", "presentations status"),
         _p("presentations.list", "presentations list", "Quién falta por presentarse", "presentations list"),
+        _p("waifu.setplayers", "waifu setplayers", "Elegir los jugadores de la partida", "waifu setplayers"),
+        _p("waifu.setpeacefulmode", "waifu setpeacefulmode", "Retirar a alguien durante un año", "waifu setpeacefulmode"),
         _p("waifu.forcedojo", "waifu forcedojo", "Hacer aparecer un dojo", "waifu forcedojo"),
         _p("autogami.chestconfig", "autogami chestconfig", "Emoji para abrir cofres", "autogami chestconfig"),
         _p("autobump.start", "autobump", "Activarlo en un canal", "autobump"),
@@ -215,18 +226,35 @@ class StaffStore:
 
     def allowed(self, guild_id: int, tier: str, key: str) -> bool:
         if tier == ADMIN:
+            if PERMISSIONS[key].bot_owner:
+                return key in self._read(guild_id, "admin_on")
             return key not in self._read(guild_id, "admin_off")
         return key in self._read(guild_id, "staff_on")
 
-    def set_module(self, guild_id: int, tier: str, module: str, keys: Iterable[str]) -> None:
-        """Deja activados en ese módulo solo los permisos de `keys`."""
-        chosen = set(keys)
-        own = {permission.key for permission in module_permissions(module)}
-        field = "admin_off" if tier == ADMIN else "staff_on"
-        listed = own - chosen if tier == ADMIN else own & chosen
+    def owner_only(self, guild_id: int, key: str) -> bool:
+        return not self.allowed(guild_id, ADMIN, key) and not self.allowed(guild_id, STAFF, key)
+
+    def set_allowed(self, guild_id: int, tier: str, changes: dict[str, bool]) -> None:
+        """Activa o desactiva para `tier` los permisos de `changes`; el resto no se toca."""
         with self._lock:
-            kept = set(self._read(guild_id, field)) - own
-            self._write(guild_id, **{field: sorted(kept | listed)})
+            fields = {name: set(self._read(guild_id, name)) for name in ("admin_off", "admin_on", "staff_on")}
+            for key, value in changes.items():
+                if tier == STAFF:
+                    field, listed = "staff_on", value
+                elif PERMISSIONS[key].bot_owner:
+                    field, listed = "admin_on", value
+                else:
+                    field, listed = "admin_off", not value
+                (fields[field].add if listed else fields[field].discard)(key)
+            self._write(guild_id, **{name: sorted(keys) for name, keys in fields.items()})
+
+    def set_owner_only(self, guild_id: int, changes: dict[str, bool]) -> None:
+        """Reserva permisos al dueño; los que dejan de estarlo pasan a los admins."""
+        with self._lock:
+            reserved = [key for key, value in changes.items() if value]
+            released = [key for key, value in changes.items() if not value and self.owner_only(guild_id, key)]
+            self.set_allowed(guild_id, STAFF, dict.fromkeys(reserved, False))
+            self.set_allowed(guild_id, ADMIN, dict.fromkeys(reserved, False) | dict.fromkeys(released, True))
 
 
 # Las comprobaciones de los módulos solo reciben a la persona, no el bot: por eso el
@@ -247,15 +275,27 @@ def set_bot_owners(user_ids: Iterable[int]) -> None:
     _bot_owner_ids.update(user_ids)
 
 
+async def load_owners(bot: Any) -> None:
+    """Guarda quién es dueño de Noah (`is_owner` solo lo consulta a Discord la primera vez)."""
+    if bot.user is None:
+        return
+    await bot.is_owner(bot.user)
+    set_bot_owners({*(bot.owner_ids or ()), *([bot.owner_id] if bot.owner_id is not None else [])})
+
+
 # ---------------------------------------------------------------------------
 # Comprobaciones
 
 
+def is_bot_owner(user: discord.abc.User | None) -> bool:
+    return user is not None and user.id in _bot_owner_ids
+
+
 def is_owner(user: discord.abc.User | None) -> bool:
-    """Dueño del servidor o de Noah: siempre puede todo."""
+    """Dueño del servidor o de Noah: siempre puede todo (menos lo `bot_owner`, que es del de Noah)."""
     if user is None:
         return False
-    if user.id in _bot_owner_ids:
+    if is_bot_owner(user):
         return True
     return isinstance(user, discord.Member) and user.id == user.guild.owner_id
 
@@ -281,7 +321,7 @@ def is_listed_staff(user: discord.abc.User | None) -> bool:
 
 def can(user: discord.abc.User | None, key: str) -> bool:
     permission = PERMISSIONS[key]
-    if is_owner(user):
+    if is_bot_owner(user) or (not permission.bot_owner and is_owner(user)):
         return True
     if not isinstance(user, discord.Member):
         return False

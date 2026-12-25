@@ -20,6 +20,7 @@ from noah_bot.modules.shell_activity import ShellActivityStore
 from noah_bot.modules.shell_serialize import message_dict
 from noah_bot.modules.shell_server import DEFAULT_HOURS, MAX_HOURS, ShellError, ShellServer, ShellSession
 from noah_bot.modules.shell_tunnel import TunnelError
+from noah_bot.modules.staff import DENIED, can, load_owners
 
 SHELL_COLOR = discord.Color.from_rgb(57, 197, 187)
 HOURS_PATTERN = re.compile(r"^(\d+(?:[.,]\d+)?)\s*(h|m|min)?$", re.IGNORECASE)
@@ -31,7 +32,7 @@ HELP = register_help(
         name="Shell",
         summary="Noah en tu terminal: servidores, canales, mensajes, búsqueda y voz",
         description=(
-            "Un Discord minimalista de solo lectura en la terminal. Solo para el dueño del bot. "
+            "Un Discord minimalista de solo lectura en la terminal. Solo para el dueño del bot y quien él autorice. "
             "El acceso llega por DM y funciona desde cualquier sitio (túnel https)."
         ),
         sections=(
@@ -88,9 +89,11 @@ def _access_embed(server: ShellServer) -> discord.Embed:
 
 
 async def _owner_only(ctx: commands.Context) -> bool:
-    if await ctx.bot.is_owner(ctx.author):
+    """Solo el dueño de Noah, salvo que se lo haya dado a alguien en `.noah staff`."""
+    await load_owners(ctx.bot)
+    if can(ctx.author, "shell.use"):
         return True
-    await ctx.send("❌ Solo el dueño de Noah puede usar la shell.", delete_after=8)
+    await ctx.send(DENIED, delete_after=8)
     return False
 
 

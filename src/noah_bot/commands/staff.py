@@ -10,6 +10,7 @@ from typing import Any
 import discord
 from discord.ext import commands
 
+from noah_bot.commands.confess import refresh_panel_text
 from noah_bot.modules import staff as st
 from noah_bot.modules.help_ui import (
     NOAH_COLOR,
@@ -25,6 +26,7 @@ log = logging.getLogger(__name__)
 PANEL_TIMEOUT = 900
 MAX_STAFF = 25  # límite de un menú de Discord
 NO_MENTIONS = discord.AllowedMentions.none()
+OWNER = "owner"  # tercer menú: lo que no tienen ni admins ni staff
 
 HELP = register_help(
     HelpModule(
@@ -40,24 +42,13 @@ HELP = register_help(
                 (HelpEntry(".noah staff", "Abre el panel (solo el dueño del servidor o el de Noah)."),),
                 text=(
                     "Los **admins** empiezan con todo activado y el **staff** sin nada. "
-                    "En cada módulo marcas lo que puede usar cada uno; se guarda al momento."
+                    "En cada módulo marcas lo que puede usar cada uno y lo que es **solo del dueño**; se guarda al momento."
                 ),
             ),
         ),
         note="Los dueños siempre pueden usarlo todo",
     )
 )
-
-
-async def load_owners(bot: commands.Bot) -> None:
-    """Guarda quién es dueño de Noah (`is_owner` lo consulta a Discord la primera vez)."""
-    if bot.user is None:
-        return
-    await bot.is_owner(bot.user)
-    owners = set(bot.owner_ids or ())
-    if bot.owner_id is not None:
-        owners.add(bot.owner_id)
-    st.set_bot_owners(owners)
 
 
 def _row(*items: discord.ui.Item[Any]) -> discord.ui.ActionRow:
@@ -68,10 +59,16 @@ def _row(*items: discord.ui.Item[Any]) -> discord.ui.ActionRow:
 
 
 class StaffPanel(discord.ui.LayoutView):
-    def __init__(self, guild: discord.Guild, author_id: int) -> None:
+    def __init__(self, guild: discord.Guild, author: discord.abc.User) -> None:
         super().__init__(timeout=PANEL_TIMEOUT)
         self.guild = guild
-        self.author_id = author_id
+        self.author_id = author.id
+        # Lo que es del dueño de Noah solo lo ve (y lo reparte) él.
+        shown = {
+            module: [p for p in st.module_permissions(module) if st.is_bot_owner(author) or not p.bot_owner]
+            for module in st.MODULES
+        }
+        self.modules = {module: permissions for module, permissions in shown.items() if permissions}
         self.module: str | None = None
         self.notice = ""
         self.message: discord.Message | None = None
@@ -122,35 +119,41 @@ class StaffPanel(discord.ui.LayoutView):
         box.add_item(discord.ui.Separator())
 
         lines = []
-        for module, (emoji, name) in st.MODULES.items():
-            permissions = st.module_permissions(module)
+        for module, permissions in self.modules.items():
+            emoji, name = st.MODULES[module]
             counts = [
                 sum(store.allowed(self.guild.id, tier, permission.key) for permission in permissions)
                 for tier in (st.ADMIN, st.STAFF)
             ]
             total = len(permissions)
-            lines.append(f"{emoji} **{name}** · admins {counts[0]}/{total} · staff {counts[1]}/{total}")
-        box.add_item(discord.ui.TextDisplay("**Comandos activados**\n" + "\n".join(lines)))
+            reserved = sum(store.owner_only(self.guild.id, permission.key) for permission in permissions)
+            crown = f" · 👑 {reserved}" if reserved else ""
+            lines.append(f"{emoji} **{name}** · admins {counts[0]}/{total} · staff {counts[1]}/{total}{crown}")
+        box.add_item(discord.ui.TextDisplay("**Comandos activados**\n" + "\n".join(lines) + "\n-# 👑 solo el dueño"))
         box.add_item(self._module_select())
 
     def _render_module(self, box: discord.ui.Container, module: str) -> None:
         store = st.get_store()
         emoji, name = st.MODULES[module]
-        permissions = st.module_permissions(module)
+        permissions = self.modules[module]
 
-        def mark(tier: str, key: str) -> str:
-            return "✅" if store.allowed(self.guild.id, tier, key) else "❌"
+        def marks(key: str) -> str:
+            if store.owner_only(self.guild.id, key):
+                return "👑 solo el dueño"
+            admin, staff = ("✅" if store.allowed(self.guild.id, tier, key) else "❌" for tier in (st.ADMIN, st.STAFF))
+            return f"admins {admin} · staff {staff}"
 
         lines = [
-            f"**{permission.label}** · admins {mark(st.ADMIN, permission.key)} · staff {mark(st.STAFF, permission.key)}\n"
-            f"-# {permission.text}"
+            f"**{permission.label}** · {marks(permission.key)}\n-# {permission.text}"
             for permission in permissions
         ]
         box.add_item(discord.ui.TextDisplay(f"## {emoji} {name}\n" + "\n".join(lines)))
         box.add_item(discord.ui.Separator())
         for tier, title in ((st.ADMIN, "Los admins pueden usar"), (st.STAFF, "El staff puede usar")):
             box.add_item(discord.ui.TextDisplay(f"**{title}**"))
-            box.add_item(self._permission_select(tier, module, permissions))
+            box.add_item(self._permission_select(tier, permissions))
+        box.add_item(discord.ui.TextDisplay("**👑 Solo el dueño**\n-# Lo que quites de aquí pasa a los admins."))
+        box.add_item(self._permission_select(OWNER, permissions))
         notes = []
         if any(permission.context_menu for permission in permissions):
             notes.append(
@@ -159,6 +162,16 @@ class StaffPanel(discord.ui.LayoutView):
             )
         if module == "council":
             notes.append("El staff que no sea admin solo ve el canal del consejo si tiene el rol del consejo.")
+        if module == "confess" and any(permission.bot_owner for permission in permissions):
+            notes.append(
+                "`confess who` también enseña quién escribió las confesiones antiguas, enviadas cuando ponía que solo lo "
+                "veías tú. Si lo das, el formulario y el panel avisan de quién puede verlo."
+            )
+        if module == "shell":
+            notes.append(
+                "La shell lee todos los canales que ve Noah, en todos sus servidores. Si se la quitas a alguien, usa "
+                "`.noah shell stop`: su token sigue valiendo hasta entonces."
+            )
         if module == "ai":
             notes.append("El modo admin deja leer canales privados y los chats de otras personas con Noah.")
         if notes:
@@ -175,6 +188,7 @@ class StaffPanel(discord.ui.LayoutView):
             options=[
                 discord.SelectOption(label=name, value=module, emoji=emoji, default=module == self.module)
                 for module, (emoji, name) in st.MODULES.items()
+                if module in self.modules
             ],
         )
 
@@ -185,8 +199,14 @@ class StaffPanel(discord.ui.LayoutView):
         select.callback = on_module
         return _row(select)
 
-    def _permission_select(self, tier: str, module: str, permissions: list[st.Permission]) -> discord.ui.ActionRow:
+    def _permission_select(self, tier: str, permissions: list[st.Permission]) -> discord.ui.ActionRow:
         store = st.get_store()
+
+        def active(key: str) -> bool:
+            if tier == OWNER:
+                return store.owner_only(self.guild.id, key)
+            return store.allowed(self.guild.id, tier, key)
+
         select = discord.ui.Select(
             placeholder="Nada",
             min_values=0,
@@ -196,16 +216,22 @@ class StaffPanel(discord.ui.LayoutView):
                     label=permission.label,
                     value=permission.key,
                     description=permission.text[:100],
-                    default=store.allowed(self.guild.id, tier, permission.key),
+                    default=active(permission.key),
                 )
                 for permission in permissions
             ],
         )
 
         async def on_change(interaction: discord.Interaction) -> None:
-            store.set_module(self.guild.id, tier, module, select.values)
-            log.info("Permisos en %s: %s deja a %s en %s con %s", self.guild.id, interaction.user.id, tier, module, select.values)
+            changes = {permission.key: permission.key in select.values for permission in permissions}
+            if tier == OWNER:
+                store.set_owner_only(self.guild.id, changes)
+            else:
+                store.set_allowed(self.guild.id, tier, changes)
+            log.info("Permisos en %s: %s cambia %s a %s", self.guild.id, interaction.user.id, tier, changes)
             await self.refresh(interaction, "✅ Guardado.")
+            if "confess.who" in changes:
+                await refresh_panel_text(interaction.client, self.guild.id)
 
         select.callback = on_change
         return _row(select)
@@ -261,17 +287,18 @@ class StaffPanel(discord.ui.LayoutView):
 def register_staff_commands(bot: commands.Bot, noah_group: commands.Group) -> None:
     @bot.listen("on_ready")
     async def _staff_ready() -> None:
-        await load_owners(bot)
+        await st.load_owners(bot)
 
     @noah_group.group(name="staff", invoke_without_command=True)
     async def staff(ctx: commands.Context) -> None:
         if ctx.guild is None:
             await ctx.send("❌ Este comando solo funciona dentro de un servidor.")
             return
+        await st.load_owners(bot)
         if not st.is_owner(ctx.author):
             await ctx.send("❌ Solo el dueño del servidor o el de Noah puede ajustar el staff y los permisos.")
             return
-        view = StaffPanel(ctx.guild, ctx.author.id)
+        view = StaffPanel(ctx.guild, ctx.author)
         view.message = await ctx.send(view=view, allowed_mentions=NO_MENTIONS)
 
     @staff.command(name="help")

@@ -7,7 +7,7 @@ from discord.ext import commands
 from noah_bot.modules.bot_context import get_bot_context, is_guard_active
 from noah_bot.modules.confessions import ConfessionsStore
 from noah_bot.modules.help_ui import HelpEntry, HelpModule, HelpSection, register_help, send_help
-from noah_bot.modules.staff import DENIED, can
+from noah_bot.modules.staff import ADMIN, DENIED, STAFF, can, get_store, load_owners
 
 CONFESS_COLOR = discord.Color.from_rgb(230, 126, 34)
 PANEL_BUTTON_ID = "noah:confess:open"
@@ -108,18 +108,35 @@ async def _open_modal(interaction: discord.Interaction) -> bool:
         if reached is not None:
             await interaction.response.send_message(reached, ephemeral=True)
             return False
-    await interaction.response.send_modal(ConfessionModal())
+    await interaction.response.send_modal(ConfessionModal(interaction.guild_id or 0))
     return True
+
+
+def _who_text(guild_id: int) -> str:
+    """Quién puede ver la autoría: quien confiesa tiene que saberlo antes de enviar."""
+    store = get_store()
+    admins = store.allowed(guild_id, ADMIN, "confess.who")
+    staff = store.allowed(guild_id, STAFF, "confess.who")
+    if not admins and not staff:
+        return "solo el dueño del bot puede ver quién la envía"
+    who = "el dueño del bot, los admins y el staff" if admins and staff else (
+        "el dueño del bot y los admins" if admins else "el dueño del bot y el staff"
+    )
+    return f"{who} pueden ver quién la envía"
 
 
 class ConfessionModal(discord.ui.Modal, title="Confesión anónima"):
     confession = discord.ui.TextInput(
         label="Tu confesión",
         style=discord.TextStyle.paragraph,
-        placeholder="Se publica sin tu nombre. Solo el dueño del bot puede ver quién la envía.",
         min_length=1,
         max_length=CONFESSION_LIMIT,
     )
+
+    def __init__(self, guild_id: int) -> None:
+        super().__init__()
+        who = _who_text(guild_id)
+        self.confession.placeholder = f"Se publica sin tu nombre; {who}."
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         guild = interaction.guild
@@ -243,12 +260,12 @@ class ConfessPromptView(discord.ui.View):
                 await self.message.delete()
 
 
-def _build_panel_embed() -> discord.Embed:
+def _build_panel_embed(guild_id: int) -> discord.Embed:
     return discord.Embed(
         title="Confesiones anónimas",
         description=(
             "Usa este botón para escribir tu confesión. "
-            "Se publica sin tu nombre; solo el dueño del bot puede ver quién la envía. <3"
+            f"Se publica sin tu nombre; {_who_text(guild_id)}. <3"
         ),
         color=CONFESS_COLOR,
     )
@@ -262,7 +279,7 @@ HELP = register_help(
         summary="Confesiones publicadas sin tu nombre",
         description=(
             "Se escriben en un formulario privado y se publican sin ningún dato del autor. "
-            "Solo el dueño del bot puede revisar quién envió cada una."
+            "El dueño del bot, y quien él autorice, puede revisar quién envió cada una."
         ),
         sections=(
             HelpSection(
@@ -293,7 +310,7 @@ HELP = register_help(
                     ),
                     HelpEntry(
                         ".noah confess who [número]",
-                        f"Solo el dueño del bot: recibe por MD quién envió esa confesión, o las {WHO_LIST_SIZE} últimas sin número.",
+                        f"El dueño del bot o quien él autorice: recibe por MD quién envió esa confesión, o las {WHO_LIST_SIZE} últimas sin número.",
                     ),
                 ),
                 staff=True,
@@ -353,15 +370,15 @@ def _build_config_embed(guild: discord.Guild, store: ConfessionsStore) -> discor
     return embed
 
 
-async def _refresh_panel_text(bot: commands.Bot, guild_id: int) -> None:
-    """Actualiza el texto del panel ya publicado si es de una versión anterior."""
+async def refresh_panel_text(bot: commands.Bot, guild_id: int) -> None:
+    """Actualiza el texto del panel ya publicado si ha cambiado."""
     guild = bot.get_guild(guild_id)
     channel_id, message_id = get_bot_context(bot).confessions.get_panel(guild_id)
     channel = guild.get_channel(channel_id) if guild is not None and channel_id is not None else None
     if not isinstance(channel, discord.TextChannel) or message_id is None:
         return
 
-    embed = _build_panel_embed()
+    embed = _build_panel_embed(guild.id)
     with suppress(discord.HTTPException):
         message = await channel.fetch_message(message_id)
         if not message.embeds or message.embeds[0].description != embed.description:
@@ -427,7 +444,7 @@ async def _publish_panel_unlocked(
 
     try:
         message = await channel.send(
-            embed=_build_panel_embed(),
+            embed=_build_panel_embed(guild.id),
             view=ConfessPanelView(),
         )
     except discord.HTTPException:
@@ -766,7 +783,7 @@ def register_confess_commands(bot: commands.Bot, noah_group: commands.Group) -> 
         # Si alguien escribió mientras el bot estaba apagado, vuelve a dejarlo el último.
         store = get_bot_context(bot).confessions
         for guild in bot.guilds:
-            await _refresh_panel_text(bot, guild.id)
+            await refresh_panel_text(bot, guild.id)
         for guild_id in store.get_sticky_guild_ids():
             guild = bot.get_guild(guild_id)
             panel_channel_id, panel_message_id = store.get_panel(guild_id)
@@ -870,8 +887,9 @@ def register_confess_commands(bot: commands.Bot, noah_group: commands.Group) -> 
             await ctx.send("❌ Este comando solo funciona dentro de un servidor.")
             return
 
-        if not await ctx.bot.is_owner(ctx.author):
-            await _sticky_notice(ctx, "❌ Solo el dueño del bot puede usar este comando.")
+        await load_owners(ctx.bot)
+        if not can(ctx.author, "confess.who"):
+            await _sticky_notice(ctx, DENIED)
             return
 
         authors = get_bot_context(ctx.bot).confessions.get_authors(ctx.guild.id)

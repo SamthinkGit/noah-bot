@@ -116,6 +116,9 @@ def register_waifu_commands(noah_group: commands.Group) -> None:
     async def setplayers(
         ctx: commands.Context, players: commands.Greedy[discord.Member]
     ) -> None:
+        if not can(ctx.author, "waifu.setplayers"):
+            await ctx.send(DENIED)
+            return
         context = get_bot_context(ctx.bot)
 
         if not players:
@@ -829,6 +832,9 @@ def register_waifu_commands(noah_group: commands.Group) -> None:
 
     @waifu.command()
     async def setpeacefulmode(ctx: commands.Context, user: discord.Member) -> None:
+        if not can(ctx.author, "waifu.setpeacefulmode"):
+            await ctx.send(DENIED)
+            return
         context = get_bot_context(ctx.bot)
         result = context.waifu_manager.waifu_peaceful_kill(
             attacker_id=str(ctx.author.id),

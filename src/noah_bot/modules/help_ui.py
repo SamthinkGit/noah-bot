@@ -137,7 +137,7 @@ def _can_see(user: discord.abc.User | None, entry: HelpEntry) -> bool:
     permission = st.permission_for_usage(entry.usage)
     if permission is not None:
         return st.can(user, permission.key)
-    # Sin permiso propio: ayudas de módulo o comandos solo del dueño.
+    # Sin permiso propio: ayudas de módulo o `autogami vault`.
     return st.is_owner(user) or st.is_admin(user)
 
 

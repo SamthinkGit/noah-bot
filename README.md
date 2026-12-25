@@ -151,12 +151,13 @@ debajo del de ambos.
 `.noah staff` (solo el dueño del servidor o el de Noah) abre un panel para:
 
 - Elegir qué personas y roles cuentan como **staff**.
-- Marcar, módulo a módulo, qué comandos restringidos pueden usar los **admins** y cuáles el **staff**.
+- Marcar, módulo a módulo, qué comandos restringidos pueden usar los **admins**, cuáles el
+  **staff** y cuáles son **solo del dueño**.
 
 Los admins empiezan con todo y el staff sin nada; los dueños siempre pueden todo. Las listas
 propias de la cartelera, los eventos, Guard y los RRPP siguen valiendo para quien no sea admin.
-`.noah shell`, `.noah confess who` y `.noah autogami vault` son solo del dueño de Noah, y
-Spotify va con su contraseña: no salen en el panel.
+`.noah shell` y `.noah confess who` empiezan siendo solo del dueño de Noah, y solo él los ve en
+el panel. `.noah autogami vault` es siempre solo suyo, y Spotify va con su contraseña.
 
 Discord solo enseña las opciones de clic derecho a los admins. Para que el staff las vea:
 Ajustes del servidor → Integraciones → Noah, y añade el rol en cada una.
