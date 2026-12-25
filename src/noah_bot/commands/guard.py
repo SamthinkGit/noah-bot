@@ -111,8 +111,11 @@ def can_use_guard(member: discord.abc.User, config: dict[str, Any], key: str | N
     """`key` es el permiso del comando; sin él, basta con poder usar alguno."""
     if can(member, key) if key is not None else can_any(member, "guard"):
         return True
-    if not isinstance(member, discord.Member) or is_admin(member):
-        return False  # a un admin se le ha quitado: estar en la lista de Guard no se lo devuelve
+    if not isinstance(member, discord.Member):
+        return False
+    if is_admin(member):
+        # Un admin podría ponerse él mismo un rol autorizado: solo cuenta si está por su nombre.
+        return member.id in config["users"]
     return _is_authorized(member, config)
 
 

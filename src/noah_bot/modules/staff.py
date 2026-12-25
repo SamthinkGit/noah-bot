@@ -4,11 +4,11 @@ Todos los comandos que no son para todo el mundo están en `PERMISSIONS`. Cada u
 puede activar o desactivar por separado para los admins y para el staff desde `.noah staff`:
 
 - Dueños (del servidor y de Noah): siempre pueden todo, así nadie se queda fuera.
-- Admins: todo activado mientras no se les quite.
 - Staff (personas y roles elegidos en el panel): todo desactivado hasta que se les dé.
+- Admins: siempre lo mismo que el staff, más los extras que se les den solo a ellos.
 
-Lo que no tiene ni admins ni staff es «solo del dueño». Los permisos con `bot_owner` empiezan
-así y son del dueño de Noah, no del servidor: solo él los ve en el panel y los reparte.
+Lo que no tiene ni admins ni staff es «solo del dueño»: así empieza todo. Los permisos con
+`bot_owner` son del dueño de Noah, no del servidor: solo él los ve en el panel y los reparte.
 
 Un permiso nuevo en `PERMISSIONS` aparece solo en el panel y en la ayuda. `autogami vault`
 no está aquí a propósito: enseña tokens con los que se entra en cuentas de otras personas.
@@ -46,7 +46,7 @@ class Permission:
     # Permisos de Discord que cuentan como «admin» para esto (basta con uno).
     admin_perms: tuple[str, ...] = _ADMINISTRATOR
     context_menu: bool = False  # también está en clic derecho → Aplicaciones
-    bot_owner: bool = False  # del dueño de Noah; apagado para los admins mientras él no lo dé
+    bot_owner: bool = False  # del dueño de Noah, no del dueño del servidor
 
     @property
     def module(self) -> str:
@@ -225,28 +225,26 @@ class StaffStore:
     # -- Qué puede cada nivel --
 
     def allowed(self, guild_id: int, tier: str, key: str) -> bool:
-        if tier == ADMIN:
-            if PERMISSIONS[key].bot_owner:
-                return key in self._read(guild_id, "admin_on")
-            return key not in self._read(guild_id, "admin_off")
-        return key in self._read(guild_id, "staff_on")
+        """Lo que tiene el staff lo tienen también los admins."""
+        if key in self._read(guild_id, "staff_on"):
+            return True
+        return tier == ADMIN and self.admin_extra(guild_id, key)
+
+    def admin_extra(self, guild_id: int, key: str) -> bool:
+        """Dado a los admins aparte de lo que tenga el staff."""
+        return key in self._read(guild_id, "admin_on")
 
     def owner_only(self, guild_id: int, key: str) -> bool:
-        return not self.allowed(guild_id, ADMIN, key) and not self.allowed(guild_id, STAFF, key)
+        return not self.allowed(guild_id, ADMIN, key)
 
     def set_allowed(self, guild_id: int, tier: str, changes: dict[str, bool]) -> None:
         """Activa o desactiva para `tier` los permisos de `changes`; el resto no se toca."""
+        field = "admin_on" if tier == ADMIN else "staff_on"
         with self._lock:
-            fields = {name: set(self._read(guild_id, name)) for name in ("admin_off", "admin_on", "staff_on")}
+            keys = set(self._read(guild_id, field))
             for key, value in changes.items():
-                if tier == STAFF:
-                    field, listed = "staff_on", value
-                elif PERMISSIONS[key].bot_owner:
-                    field, listed = "admin_on", value
-                else:
-                    field, listed = "admin_off", not value
-                (fields[field].add if listed else fields[field].discard)(key)
-            self._write(guild_id, **{name: sorted(keys) for name, keys in fields.items()})
+                (keys.add if value else keys.discard)(key)
+            self._write(guild_id, **{field: sorted(keys)})
 
     def set_owner_only(self, guild_id: int, changes: dict[str, bool]) -> None:
         """Reserva permisos al dueño; los que dejan de estarlo pasan a los admins."""

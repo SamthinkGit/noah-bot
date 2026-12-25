@@ -26,7 +26,7 @@ log = logging.getLogger(__name__)
 PANEL_TIMEOUT = 900
 MAX_STAFF = 25  # límite de un menú de Discord
 NO_MENTIONS = discord.AllowedMentions.none()
-OWNER = "owner"  # tercer menú: lo que no tienen ni admins ni staff
+OWNER = "owner"  # tercer menú: lo que no tienen ni el staff ni los admins
 
 HELP = register_help(
     HelpModule(
@@ -41,8 +41,9 @@ HELP = register_help(
                 "Panel",
                 (HelpEntry(".noah staff", "Abre el panel (solo el dueño del servidor o el de Noah)."),),
                 text=(
-                    "Los **admins** empiezan con todo activado y el **staff** sin nada. "
-                    "En cada módulo marcas lo que puede usar cada uno y lo que es **solo del dueño**; se guarda al momento."
+                    "Todo empieza siendo solo del dueño. Los **admins** tienen siempre lo mismo que el **staff**, "
+                    "más los extras que les des. "
+                    "En cada módulo marcas lo que puede usar cada uno; se guarda al momento."
                 ),
             ),
         ),
@@ -71,6 +72,7 @@ class StaffPanel(discord.ui.LayoutView):
         self.modules = {module: permissions for module, permissions in shown.items() if permissions}
         self.module: str | None = None
         self.notice = ""
+        self.confirm_clear = False
         self.message: discord.Message | None = None
         self.render()
 
@@ -131,6 +133,33 @@ class StaffPanel(discord.ui.LayoutView):
             lines.append(f"{emoji} **{name}** · admins {counts[0]}/{total} · staff {counts[1]}/{total}{crown}")
         box.add_item(discord.ui.TextDisplay("**Comandos activados**\n" + "\n".join(lines) + "\n-# 👑 solo el dueño"))
         box.add_item(self._module_select())
+        box.add_item(discord.ui.Separator())
+        if self.confirm_clear:
+            box.add_item(
+                discord.ui.TextDisplay(
+                    "**¿Quitar todos los permisos a los admins y al staff?**\n"
+                    "-# Todo quedará solo para el dueño. La lista de staff no cambia. No se puede deshacer."
+                )
+            )
+            confirm = discord.ui.Button(label="Sí, quitar todo", style=discord.ButtonStyle.danger)
+            confirm.callback = self._on_clear
+            cancel = discord.ui.Button(label="Cancelar", style=discord.ButtonStyle.secondary)
+            cancel.callback = self._on_back
+            box.add_item(_row(confirm, cancel))
+        else:
+            granted = any(
+                not store.owner_only(self.guild.id, permission.key)
+                for permissions in self.modules.values()
+                for permission in permissions
+            )
+            clear = discord.ui.Button(
+                label="Quitar todos los permisos",
+                emoji="🧹",
+                style=discord.ButtonStyle.danger,
+                disabled=not granted,
+            )
+            clear.callback = self._on_ask_clear
+            box.add_item(_row(clear))
 
     def _render_module(self, box: discord.ui.Container, module: str) -> None:
         store = st.get_store()
@@ -149,9 +178,18 @@ class StaffPanel(discord.ui.LayoutView):
         ]
         box.add_item(discord.ui.TextDisplay(f"## {emoji} {name}\n" + "\n".join(lines)))
         box.add_item(discord.ui.Separator())
-        for tier, title in ((st.ADMIN, "Los admins pueden usar"), (st.STAFF, "El staff puede usar")):
-            box.add_item(discord.ui.TextDisplay(f"**{title}**"))
-            box.add_item(self._permission_select(tier, permissions))
+        for tier, title in (
+            (st.STAFF, "El staff puede usar**\n-# Los admins también."),
+            (st.ADMIN, "Extra solo para los admins**\n-# Además de lo que tenga el staff."),
+        ):
+            choices = [
+                permission
+                for permission in permissions
+                if tier == st.STAFF or not store.allowed(self.guild.id, st.STAFF, permission.key)
+            ]
+            if choices:
+                box.add_item(discord.ui.TextDisplay(f"**{title}"))
+                box.add_item(self._permission_select(tier, choices))
         box.add_item(discord.ui.TextDisplay("**👑 Solo el dueño**\n-# Lo que quites de aquí pasa a los admins."))
         box.add_item(self._permission_select(OWNER, permissions))
         notes = []
@@ -205,6 +243,8 @@ class StaffPanel(discord.ui.LayoutView):
         def active(key: str) -> bool:
             if tier == OWNER:
                 return store.owner_only(self.guild.id, key)
+            if tier == st.ADMIN:
+                return store.admin_extra(self.guild.id, key)
             return store.allowed(self.guild.id, tier, key)
 
         select = discord.ui.Select(
@@ -256,12 +296,24 @@ class StaffPanel(discord.ui.LayoutView):
             notice += "\n⚠️ Los bots no pueden ser staff: no los he guardado."
         await self.refresh(interaction, notice)
 
+    async def _on_ask_clear(self, interaction: discord.Interaction) -> None:
+        await self.refresh(interaction, confirm_clear=True)
+
+    async def _on_clear(self, interaction: discord.Interaction) -> None:
+        keys = [permission.key for permissions in self.modules.values() for permission in permissions]
+        st.get_store().set_owner_only(self.guild.id, dict.fromkeys(keys, True))
+        log.info("Permisos en %s: %s se los quita todos a admins y staff", self.guild.id, interaction.user.id)
+        await self.refresh(interaction, "✅ Permisos quitados: ahora todo es solo del dueño.")
+        if "confess.who" in keys:
+            await refresh_panel_text(interaction.client, self.guild.id)
+
     async def _on_back(self, interaction: discord.Interaction) -> None:
         self.module = None
         await self.refresh(interaction)
 
-    async def refresh(self, interaction: discord.Interaction, notice: str = "") -> None:
+    async def refresh(self, interaction: discord.Interaction, notice: str = "", *, confirm_clear: bool = False) -> None:
         self.notice = notice
+        self.confirm_clear = confirm_clear  # cualquier otra acción cancela la confirmación
         self.render()
         await interaction.response.edit_message(view=self, allowed_mentions=NO_MENTIONS)
 

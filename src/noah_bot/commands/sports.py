@@ -53,7 +53,7 @@ from noah_bot.modules.sports import (
 from noah_bot.modules.sports_banner import render_banner
 from noah_bot.modules.sports_map import build_map, is_url, maps_url
 from noah_bot.modules.help_ui import HelpEntry, HelpModule, HelpSection, register_help, send_help
-from noah_bot.modules.staff import DENIED, can, is_admin
+from noah_bot.modules.staff import DENIED, can
 
 _log = logging.getLogger(__name__)
 
@@ -117,8 +117,6 @@ def _can_edit(member: discord.abc.User, store: SportsStore) -> bool:
         return False
     if can(member, "sports.edit"):
         return True
-    if is_admin(member):
-        return False  # se le ha quitado: el rol editor no se lo devuelve
     role_id = store.get_editor_role_id(member.guild.id)
     return role_id is not None and any(role.id == role_id for role in member.roles)
 

@@ -1492,7 +1492,7 @@ def _often(chance: float) -> str:
 # Tipos: feature (algo nuevo), change (cambia cómo funciona), balance (pagos y precios), fix (arreglo).
 CHANGELOG: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     ("v1.6 · 25 dic 2026", (
-        ("feature", "Los comandos de admin del gachapon se pueden dar al staff, o quitar a los admins, uno a uno en `.noah staff`."),
+        ("feature", "Los comandos de admin del gachapon los reparte el dueño uno a uno en `.noah staff`, al staff o solo a los admins. Empiezan desactivados para todos."),
         ("change", "Admins: `.nachapon coins` pasa a llamarse `.nachapon set @persona +50` (`-20` resta, `=300` fija el saldo)."),
         ("change", "Blackjack: si el crupier tiene blackjack de salida ya no se dice al repartir; juegas tu mano y se descubre al final (gana a todo salvo a otro blackjack de salida)."),
         ("change", "En la cinta, la casilla del Boosted Ticket pone «BOOSTED» en vez de «×10», para no confundirla con el 10 o nada."),

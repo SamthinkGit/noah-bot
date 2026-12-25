@@ -117,11 +117,9 @@ def _who_text(guild_id: int) -> str:
     store = get_store()
     admins = store.allowed(guild_id, ADMIN, "confess.who")
     staff = store.allowed(guild_id, STAFF, "confess.who")
-    if not admins and not staff:
+    if not admins:
         return "solo el dueño del bot puede ver quién la envía"
-    who = "el dueño del bot, los admins y el staff" if admins and staff else (
-        "el dueño del bot y los admins" if admins else "el dueño del bot y el staff"
-    )
+    who = "el dueño del bot, los admins y el staff" if staff else "el dueño del bot y los admins"
     return f"{who} pueden ver quién la envía"
 
 
