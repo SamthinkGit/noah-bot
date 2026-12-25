@@ -97,9 +97,13 @@ HELP = register_help(
                         f"Quién tiene más ecos, pity, Boosted Tickets o tiradas de gacha (top 10, hasta {TOP_MAX} con `-n`). "
                         "Con `--interactive`, un panel para cambiar de categoría.",
                     ),
+                    HelpEntry(".noah gachapon bets", "Apuestas abiertas entre la gente del servidor (se crean con **Nueva apuesta** en el banner)."),
                     HelpEntry(".noah gachapon rules", "Rarezas, premios y probabilidades actuales."),
                 ),
-                text="-# Atajo: `.nachapon` en lugar de `.noah gachapon`, p. ej. `.nachapon roulette`.",
+                text=(
+                    "-# Atajo: `.nachapon` en lugar de `.noah gachapon`, p. ej. `.nachapon roulette`. "
+                    "También valen `bj` (blackjack), `perfil` (profile) y `coleccion` (collection)."
+                ),
             ),
             HelpSection(
                 "Admin",
@@ -2737,6 +2741,62 @@ def build_rules_view(cfg: dict[str, Any]) -> discord.ui.LayoutView:
     view = discord.ui.LayoutView(timeout=None)
     view.add_item(box)
     return view
+
+
+def ai_guide_text(cfg: dict[str, Any]) -> str:
+    """Cómo funciona el nachapon, en texto plano para Noah AI.
+
+    Un glosario de los términos del juego más las mismas reglas que enseña `.nachapon rules`
+    (sacadas de la config del servidor, así que precios y probabilidades están al día).
+    Hay que llamarla con un bucle de asyncio en marcha: monta la vista de las reglas.
+    """
+    glossary = "\n".join((
+        "Guía del Gachapon / Nachapon (el juego de Noah). Se abre con `.nachapon` o `.noah gachapon`.",
+        "",
+        "Glosario:",
+        f"- Ecos (ec): la moneda del juego. Se ganan estando en VC con al menos otra persona y sin ensordecer ({cfg['coins_per_hour']} ec por hora) y con las Recompensas del perfil.",
+        "- Banner: la pantalla compartida que saca `.nachapon`. Todos ven en directo quién juega y qué le sale. "
+        f"Juega una persona cada vez (el turno); si quien juega no pulsa nada en {TURN_IDLE_SECONDS} s, otra persona puede quedárselo. Nada se cierra solo: se sale con Salir o Volver.",
+        f"- Destacado: el premio estrella del banner (ahora «{cfg['banner_name']}»). Solo sale en el gacha.",
+        f"- Gacha: tiradas que sueltan premios por rareza (cosméticos, etiquetas, objetos coleccionables y el destacado). {gp.PULL_PRICE} ec la tirada, oferta de {gp.PACK_SIZE} por {gp.PACK_PRICE} ec, y «Tirar ×{gp.MULTI_MAX}» para tirar {gp.MULTI_MAX} de golpe. Las «tiradas de gacha» son tiradas guardadas para usar ahí.",
+        f"- Pity: contador de tiradas de gacha sin el destacado. Al llegar a {cfg['hard_pity']} toca seguro; desde el 75 % es cada vez más fácil. Apostar un día también suma un poco.",
+        f"- Cinta: una ruleta de premios (ecos, tiradas de gacha, recargas, objetos, Boost, Boosted Ticket…). {cfg['spin_price']} ec la tirada y nunca sale vacía. Las «tiradas de cinta» son tiradas compradas para usar ahí.",
+        "- Tirada gratis: la primera tirada de cinta de cada día es gratis. El botón pone «Tirar gratis»; se usa antes que las tuyas y no gasta ninguna.",
+        f"- Boosted Ticket: una tirada de cinta que multiplica por {gp.TICKET_MULT} lo que toque. Se consigue en la cinta (la casilla «BOOSTED») o ganando el «{gp.TICKET_MULT} o nada». "
+        f"Se gasta con su botón en la cinta; con {gp.MULTI_MAX} o más se pueden gastar de golpe (Boosted Ticket ×{gp.MULTI_MAX}). No usa la tirada gratis.",
+        f"- {gp.TICKET_MULT} o nada: una casilla de la cinta. Eliges cobrar {cfg['spin_price']} ec o lanzar una moneda (50 %): si sale bien te llevas un Boosted Ticket; si no, nada.",
+        "- Boost: una casilla de la cinta que la empuja 1 o 2 casillas más; te llevas la de después.",
+        f"- Recarga de emergencia: se gana en la cinta y se guarda. Si te quedan menos de {gp.RECHARGE_BELOW} ec, gastas una y recibes +{gp.RECHARGE_AMOUNT} ec "
+        "(botón 🔋 Recarga del banner o `.nachapon recarga`). Sin recargas guardadas no se puede usar.",
+        "- Rarezas: cada premio tiene una rareza (de común a la más rara). Los cosméticos y objetos repetidos se cambian por ecos.",
+        "- Cosméticos y etiquetas: decoran tu perfil (`.nachapon profile` → Personalizar). Algunas etiquetas se inventan con gente y canales del server.",
+        "- Objetos coleccionables: figuritas (Pokémon, Valorant, Genshin, Dark Souls, anime…) que se coleccionan; `.nachapon collection` enseña lo que ha salido en el server.",
+        f"- Ruleta (casino): apuestas de 1 a {gp.CASINO_MAX_BET} ec a rojo, negro o verde.",
+        f"- Blackjack: apuestas de 1 a {gp.BJ_MAX_BET} ec contra el crupier.",
+        "- Doblar (blackjack): con las dos primeras cartas puedes doblar la apuesta; recibes una sola carta más y te plantas. No se puede dividir ni hay seguro.",
+        "- Apuestas entre la gente: cualquiera abre una desde el banner con Nueva apuesta (una pregunta, p. ej. «¿Llega Marco antes de las 22:00?», "
+        f"sus opciones, p. ej. «Sí, No», y de 1 a {gp.BET_MAX_HOURS} h para apostar). Los demás ponen los ecos que quieran en una opción; quien la abre no puede apostar en ella. "
+        "Al cerrar, quien la abrió elige la opción ganadora (o la cancela mientras está abierta y se devuelve todo). "
+        f"Después hay {gp.BET_REVIEW_SECONDS // 3600} h de revisión en la que se puede reportar si el resultado parece falso; "
+        f"con {cfg.get('reports_to_freeze', 2)} reportes se congela hasta que un admin la revise. "
+        "El bote se reparte entre quienes acertaron, en proporción a lo que puso cada uno; si nadie acertó, o la apuesta caduca sin resolverse, cada uno recupera lo suyo. "
+        "`.nachapon bets` lista las abiertas.",
+        "- Comprar: desde la cinta y el gacha se compran tiradas con ecos (botón Comprar).",
+        "- Historial: un botón del banner que enseña tus últimas jugadas.",
+        "- Perfil (`.nachapon profile [@usuario]`): una imagen con tus ecos, colección y cosméticos. "
+        "Personalizar abre un panel privado con un desplegable por ranura para equipar los cosméticos y la etiqueta que ya tienes; en la Vitrina eliges qué objetos se ven. "
+        "Recompensas enseña las misiones y deja canjearlas.",
+        "- Recompensas: misiones diarias (salen unas cuantas al azar cada día), semanales y metas, que se completan solas jugando y se canjean en el perfil por ecos. "
+        "La temporada da un premio extra una vez cuando empieza (la fija un admin).",
+        "- Pasar ecos: `.nachapon give @usuario <cantidad>` le pasa ecos a otra persona; pide confirmación.",
+        "- Top: `.nachapon top` (ecos) con `--pity`, `--tickets` (Boosted Tickets) o `--nacha` (tiradas de gacha); `-n 20` enseña más puestos y `--interactive` abre un panel para cambiar de categoría.",
+        "- Colección: `.nachapon collection` enseña todo lo que ha salido en el server, de lo más raro a lo más común.",
+        "- Novedades: el banner tiene una sección con los cambios de cada versión del juego.",
+    ))
+    view = build_rules_view(cfg)
+    rules = [item.content for item in view.walk_children() if isinstance(item, discord.ui.TextDisplay)]
+    body = "\n\n".join(rules).replace("-# ", "").replace("**", "")
+    return f"{glossary}\n\nReglas y probabilidades actuales (lo mismo que `.nachapon rules`):\n{body}"
 
 
 def _clip_block(text: str, limit: int = 3900) -> str:

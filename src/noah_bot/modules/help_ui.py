@@ -99,16 +99,33 @@ def ordered_modules() -> list[HelpModule]:
     return sorted(_REGISTRY.values(), key=lambda module: ranked.get(module.key, len(ranked)))
 
 
-def catalog_text() -> str:
-    """Todos los comandos en texto plano, para Noah AI."""
+def catalog_text(include_staff: bool = True) -> str:
+    """Todos los comandos en texto plano, para Noah AI.
+
+    Lleva la descripción de cada módulo y las notas de sus secciones (atajos, cómo se usa un
+    panel…), no solo los comandos. Sin `include_staff` se quitan los de staff.
+    """
     lines: list[str] = []
     for module in ordered_modules():
+        if module.staff and not include_staff:
+            continue
         staff = " (solo staff)" if module.staff else ""
         lines.append(f"\n## {module.name}{staff}: {module.summary}")
+        if module.description:
+            lines.append(module.description)
         for section in module.sections:
-            for entry in section.entries:
-                locked = " (solo staff)" if (entry.staff or section.staff) and not module.staff else ""
+            restricted = section.staff and not module.staff
+            if restricted and not include_staff:
+                continue
+            entries = [entry for entry in section.entries if include_staff or not entry.staff]
+            if not entries and not section.text:
+                continue
+            lines.append(f"### {section.title}" + (" (solo staff)" if restricted else ""))
+            for entry in entries:
+                locked = " (solo staff)" if entry.staff and not (module.staff or section.staff) else ""
                 lines.append(f"- {entry.usage}: {entry.text}{locked}")
+            if section.text:
+                lines.append(section.text.replace("-# ", ""))
     return "\n".join(lines).strip()
 
 

@@ -78,6 +78,11 @@ RULES = """
 - Si necesitas varias consultas que no dependen unas de otras (p. ej. leer dos canales, o
   el perfil y la voz de alguien), pídelas todas a la vez en la misma vuelta.
 - Si te preguntan por ti, por Noah AI, por tus comandos o qué datos tienes, usa info_noah.
+- Si preguntan por un comando, un juego, un botón o una palabra de Noah (p. ej. «¿qué es un
+  Boosted Ticket?», «¿cómo gano ecos?», «¿cómo funciona la cinta?»), usa PRIMERO info_noah
+  (tema «gachapon» para el Gachapon/Nachapon, «comandos» para los comandos). Es la
+  documentación oficial: fíate de ella antes que de lo que diga la gente en los canales, y
+  busca mensajes solo si ahí no está. Explica con detalle y di el comando exacto que hay que usar.
 - Para quién es el admin o el staff, qué canales hay o datos generales del server, usa
   info_servidor. Para las normas, usa normas. Esta información básica siempre se puede dar.
 - Para preguntas como "¿qué debería responderle?" lee primero la conversación y propón una

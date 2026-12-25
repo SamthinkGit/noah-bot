@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import unicodedata
 from collections import Counter
@@ -29,6 +30,8 @@ from discord.http import Route
 
 from noah_bot.modules.ai_settings import LENGTHS, LOCAL_TZ, TOPICS, AiSettingsStore, local_now
 from noah_bot.modules.voice_social import format_duration
+
+_log = logging.getLogger(__name__)
 
 MAX_READ = 100
 MAX_READ_ADMIN = 200
@@ -1095,7 +1098,14 @@ async def tool_companeros_voz(ctx: ToolContext, args: dict[str, Any], step: Step
 def _commands_text(ctx: ToolContext) -> str:
     from noah_bot.modules.help_ui import catalog_text
 
-    lines = ["Comandos de Noah por módulo (prefijo '.'):", catalog_text()]
+    lines = [
+        "Comandos de Noah por módulo (prefijo '.'). Cada módulo trae qué es, sus comandos y notas de uso:",
+        catalog_text(include_staff=ctx.is_admin),
+    ]
+    if not ctx.is_admin:
+        lines.append("\nHay además comandos de staff que no se listan aquí (este usuario no es admin).")
+        lines.append("Cómo funciona el Gachapon/Nachapon por dentro (ecos, cinta, Boosted Ticket, pity…): info_noah con tema «gachapon».")
+        return "\n".join(lines)
     names = sorted(
         {
             f".{command.qualified_name}"
@@ -1105,7 +1115,15 @@ def _commands_text(ctx: ToolContext) -> str:
     )
     lines.append("\nTodos los subcomandos registrados (cada grupo tiene su propio 'help'):")
     lines.append(", ".join(names))
+    lines.append("Cómo funciona el Gachapon/Nachapon por dentro (ecos, cinta, Boosted Ticket, pity…): info_noah con tema «gachapon».")
     return "\n".join(lines)
+
+
+def _gachapon_text(ctx: ToolContext) -> str:
+    from noah_bot.commands.gachapon import ai_guide_text
+    from noah_bot.modules.bot_context import get_bot_context
+
+    return ai_guide_text(get_bot_context(ctx.bot).gachapon.config(ctx.guild.id))
 
 
 def _noah_ai_text(ctx: ToolContext) -> str:
@@ -1163,6 +1181,11 @@ async def tool_info_noah(ctx: ToolContext, args: dict[str, Any], step: Step) -> 
         parts.append(_noah_ai_text(ctx))
     if topic in {"comandos", "todo"}:
         parts.append(_commands_text(ctx))
+    if topic in {"gachapon", "todo"}:
+        try:
+            parts.append(_gachapon_text(ctx))
+        except Exception:
+            _log.exception("No se ha podido montar la guía del gachapon para Noah AI")
     if topic in {"datos", "todo"}:
         parts.append(_data_text(ctx))
     return ToolOutcome("\n\n".join(parts) or _noah_ai_text(ctx), "Consultado cómo funciona Noah")
@@ -1378,8 +1401,11 @@ TOOLS: list[ToolSpec] = [
     ToolSpec("companeros_voz", "Con quién coincide más un miembro en los canales de voz y cuánto tiempo.", _obj({"usuario": USER_PARAM}, ["usuario"]), tool_companeros_voz, "Mirando coincidencias en voz…", topics=("voz_companeros",)),
     ToolSpec(
         "info_noah",
-        "Cómo funciona Noah: Noah AI (chats, límites, privacidad, temas), sus comandos y datos generales no sensibles. Úsala si preguntan por ti o por tus comandos.",
-        _obj({"tema": {"type": "string", "enum": ["noah_ai", "comandos", "datos", "todo"]}}),
+        "Documentación oficial de Noah: Noah AI (chats, límites, privacidad, temas), TODOS sus comandos con qué hace cada uno, "
+        "cómo funciona el Gachapon/Nachapon (ecos, banner, cinta, gacha, pity, Boosted Ticket, ruleta, blackjack, apuestas, perfil, recompensas…) "
+        "y datos generales no sensibles. Úsala SIEMPRE PRIMERO, antes de buscar mensajes, si preguntan por un comando, un juego, un botón "
+        "o un término de Noah. tema: «comandos» para comandos, «gachapon» para el juego, «noah_ai» para el chat, «todo» si dudas.",
+        _obj({"tema": {"type": "string", "enum": ["noah_ai", "comandos", "gachapon", "datos", "todo"]}}),
         tool_info_noah,
         "Consultando cómo funciona Noah…",
     ),
