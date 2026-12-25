@@ -151,6 +151,18 @@ class VoiceSocialStore:
             "since": self.since,
         }
 
+    def totals(self, guild_id: int, days: int = 30) -> dict[int, int]:
+        """Segundos en voz de cada persona en los últimos `days` días (hoy incluido)."""
+        cutoff = (datetime.now(LOCAL_TZ) - timedelta(days=days - 1)).strftime("%Y-%m-%d")
+        totals: dict[int, int] = {}
+        for user_key, user in self._guild(guild_id)["users"].items():
+            if not isinstance(user, dict):
+                continue
+            seconds = sum(int(value) for day, value in user.get("daily", {}).items() if day >= cutoff)
+            if seconds > 0:
+                totals[int(user_key)] = seconds
+        return totals
+
     def companions(self, guild_id: int, user_id: int, limit: int = 8) -> list[tuple[int, int]]:
         found: list[tuple[int, int]] = []
         for key, seconds in self._guild(guild_id)["pairs"].items():

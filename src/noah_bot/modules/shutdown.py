@@ -172,6 +172,11 @@ async def shutdown_bot(bot: commands.Bot, code: int = 0) -> None:
         context.monitor.save()
     except Exception:
         log.warning("Apagado: no se pudo guardar el monitor", exc_info=True)
+    try:
+        context.message_activity.save(force=True)
+        context.voice_social.save(force=True)
+    except Exception:
+        log.warning("Apagado: no se pudo guardar la actividad de mensajes y voz", exc_info=True)
 
     # Noah Shell: avisar a los clientes, cerrar el túnel y guardar la actividad.
     shell = getattr(bot, "noah_shell", None)

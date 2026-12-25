@@ -782,6 +782,389 @@ async def tool_actividad_voz(ctx: ToolContext, args: dict[str, Any], step: Step)
     )
 
 
+RANKING_DAYS = 30
+RANKING_TOP = 5
+
+
+def _ranking_block(
+    ctx: ToolContext,
+    member: discord.Member,
+    title: str,
+    values: dict[int, float],
+    fmt: Callable[[float], str],
+    humans: set[int],
+) -> str:
+    """Puesto de `member`, quién va justo delante y detrás, y el top. Sin bots ni ex-miembros."""
+    rows = sorted(
+        ((user_id, value) for user_id, value in values.items() if user_id in humans and value > 0),
+        key=lambda row: (-row[1], row[0]),
+    )
+    lines = [f"### {title}"]
+    position = next((index for index, (user_id, _) in enumerate(rows, start=1) if user_id == member.id), None)
+    if position is None:
+        lines.append(f"{_name(member)}: sin actividad en este periodo ({len(rows)} personas sí tienen).")
+    else:
+        value = rows[position - 1][1]
+        others = len(rows) - 1
+        ahead = f"por delante del {round(100 * (len(rows) - position) / others)} % del resto" if others else "es la única persona"
+        lines.append(f"{_name(member)}: puesto {position} de {len(rows)} personas con actividad ({fmt(value)}); {ahead}.")
+        if position > 1:
+            user_id, other = rows[position - 2]
+            lines.append(f"Justo delante: {_name(ctx.guild.get_member(user_id))} ({fmt(other)}).")
+        if position < len(rows):
+            user_id, other = rows[position]
+            lines.append(f"Justo detrás: {_name(ctx.guild.get_member(user_id))} ({fmt(other)}).")
+    if rows:
+        top = "; ".join(
+            f"{index}. {_name(ctx.guild.get_member(user_id))} ({fmt(value)})"
+            for index, (user_id, value) in enumerate(rows[:RANKING_TOP], start=1)
+        )
+        lines.append(f"Top {min(RANKING_TOP, len(rows))}: {top}.")
+    return "\n".join(lines)
+
+
+async def tool_ranking_actividad(ctx: ToolContext, args: dict[str, Any], step: Step) -> ToolOutcome:
+    from noah_bot.modules.bot_context import get_bot_context
+
+    query = str(args.get("usuario") or "").strip()
+    if query:
+        member, problem = await _member_or_outcome(ctx, query, step)
+        if problem is not None:
+            return problem
+    else:
+        member = ctx.asker
+    await step.running(f"Calculando el ranking de actividad de {_bold(_name(member))}…")
+
+    context = get_bot_context(ctx.bot)
+    humans = {person.id for person in ctx.guild.members if not person.bot}
+    messages = lambda value: f"{int(value)} mensajes"  # noqa: E731
+    blocks = [f"Ranking de actividad de {_name(member)} en el servidor (sin bots ni gente que ya se fue):"]
+
+    store = context.message_activity
+    tracked = store.tracked_days(RANKING_DAYS)
+    note = "" if tracked >= RANKING_DAYS else f" (Noah los cuenta desde el {store.since}: son solo {tracked} días)"
+    blocks.append(_ranking_block(ctx, member, f"Mensajes, últimos {RANKING_DAYS} días{note}", store.totals(ctx.guild.id, RANKING_DAYS), messages, humans))
+
+    today = context.daily_stats.get_guild_user_stats(ctx.guild.id)
+    blocks.append(_ranking_block(ctx, member, "Mensajes de hoy (desde las 00:00)", {uid: data.get("messages", 0) for uid, data in today.items()}, messages, humans))
+
+    if ctx.allows("voz_medias"):
+        blocks.append(_ranking_block(
+            ctx, member, f"Tiempo en voz, últimos {RANKING_DAYS} días (registrado desde el {context.voice_social.since})",
+            context.voice_social.totals(ctx.guild.id, RANKING_DAYS), format_duration, humans,
+        ))
+    if ctx.allows("voz_actividad"):
+        blocks.append(_ranking_block(
+            ctx, member, "Tiempo en voz de hoy", {uid: data.get("vc_seconds", 0) for uid, data in today.items()}, format_duration, humans,
+        ))
+
+    with suppress(Exception):
+        coins = dict(context.gachapon.top(ctx.guild.id, limit=100000, key="coins"))
+        blocks.append(_ranking_block(ctx, member, "Ecos del Gachapon (los que tiene ahora)", coins, lambda value: f"{int(value)} ec", humans))
+
+    historic, counted_at = store.historic(ctx.guild.id)
+    if historic:
+        counted = datetime.fromtimestamp(counted_at, LOCAL_TZ) if counted_at else None
+        blocks.append(_ranking_block(
+            ctx, member, "Mensajes totales desde siempre (búsqueda de Discord"
+            + (f", recontado el {_fmt_dt(counted)}" if counted else "") + ", más los de después)",
+            historic, messages, humans,
+        ))
+    else:
+        found = await discord_search(ctx.bot, ctx.guild.id, [("author_id", member.id)])
+        if found is not None:
+            blocks.append(
+                f"### Mensajes totales\n{_name(member)} ha escrito {found[1]} mensajes en todo el servidor desde que entró "
+                "(el ranking histórico de todos aún se está calculando; tarda un rato tras arrancar Noah)."
+            )
+    blocks.append(
+        "No hay más datos: Noah no guarda ranking de reacciones. "
+        "Los niveles de voz no se comentan."
+    )
+    return ToolOutcome("\n\n".join(blocks), f"Calculado el ranking de actividad de {_bold(_name(member))}")
+
+
+WEEKDAYS = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
+PERIODS = {"hoy": 1, "semana": 7, "mes": 30, "trimestre": 90}
+PERIOD_PARAM = {
+    "type": "string",
+    "enum": list(PERIODS),
+    "description": "hoy, semana (7 días), mes (30 días) o trimestre (90 días). Por defecto, mes.",
+}
+TOP_METRICS = {
+    "mensajes": "mensajes escritos",
+    "mensajes_historico": "mensajes escritos",
+    "voz": "tiempo en canales de voz",
+    "ecos": "ecos del Gachapon",
+    "pity": "pity del Gachapon",
+    "boosted_tickets": "Boosted Tickets guardados",
+    "tiradas_gacha": "tiradas de gacha guardadas",
+    "destacados": "veces que ha ganado el destacado del Gachapon",
+    "objetos": "objetos coleccionables distintos",
+    "cosmeticos": "cosméticos conseguidos",
+}
+
+
+def _period(args: dict[str, Any]) -> tuple[str, int]:
+    name = str(args.get("periodo") or "mes").casefold()
+    return (name, PERIODS[name]) if name in PERIODS else ("mes", 30)
+
+
+def _period_label(name: str, days: int) -> str:
+    return "hoy" if days == 1 else f"los últimos {days} días"
+
+
+def _channel_visible(ctx: ToolContext, channel: Any) -> bool:
+    """Los números de un canal solo se dan si quien pregunta lo ve."""
+    if channel is None or isinstance(channel, discord.CategoryChannel):
+        return False
+    return ctx.is_admin or channel.permissions_for(ctx.asker).view_channel
+
+
+def _messages_in(ctx: ToolContext, days: int) -> dict[int, int]:
+    from noah_bot.modules.bot_context import get_bot_context
+
+    context = get_bot_context(ctx.bot)
+    if days == 1:
+        # El contador del día lleva más rato contando que el histórico.
+        today = context.daily_stats.get_guild_user_stats(ctx.guild.id)
+        return {uid: int(data.get("messages", 0)) for uid, data in today.items()}
+    return context.message_activity.totals(ctx.guild.id, days)
+
+
+def _voice_in(ctx: ToolContext, days: int) -> dict[int, int]:
+    from noah_bot.modules.bot_context import get_bot_context
+
+    context = get_bot_context(ctx.bot)
+    if days == 1:
+        today = context.daily_stats.get_guild_user_stats(ctx.guild.id)
+        return {uid: int(data.get("vc_seconds", 0)) for uid, data in today.items()}
+    return context.voice_social.totals(ctx.guild.id, days)
+
+
+def _gachapon_values(ctx: ToolContext, metric: str) -> dict[int, float]:
+    from noah_bot.modules.bot_context import get_bot_context
+
+    store = get_bot_context(ctx.bot).gachapon
+    key = {"ecos": "coins", "pity": "pity", "boosted_tickets": "x_tokens", "tiradas_gacha": "g_tokens", "destacados": "won_banner"}.get(metric)
+    if key is not None:
+        return dict(store.top(ctx.guild.id, limit=100000, key=key))
+    values: dict[int, float] = {}
+    field_name = "objects" if metric == "objetos" else "cosmetics"
+    with store._lock:  # noqa: SLF001 - lectura rápida de todos los usuarios
+        for user_key, user in store._guild(ctx.guild.id)["users"].items():  # noqa: SLF001
+            values[int(user_key)] = len(set(user.get(field_name, [])))
+    return values
+
+
+def _data_note(ctx: ToolContext, metric: str, days: int) -> str:
+    from noah_bot.modules.bot_context import get_bot_context
+
+    context = get_bot_context(ctx.bot)
+    if metric == "mensajes" and days > 1:
+        tracked = context.message_activity.tracked_days(days)
+        if tracked < days:
+            return f" Ojo: Noah cuenta los mensajes así desde el {context.message_activity.since}, son solo {tracked} días de datos."
+    if metric == "voz" and days > 1:
+        return f" Voz registrada desde el {context.voice_social.since}."
+    return ""
+
+
+async def tool_top_servidor(ctx: ToolContext, args: dict[str, Any], step: Step) -> ToolOutcome:
+    from noah_bot.modules.bot_context import get_bot_context
+
+    metric = str(args.get("metrica") or "mensajes").casefold()
+    if metric not in TOP_METRICS:
+        return ToolOutcome(f"Métricas posibles: {', '.join(TOP_METRICS)}.", "Métrica desconocida")
+    if metric == "voz" and not (ctx.allows("voz_medias") or ctx.allows("voz_actividad")):
+        return ToolOutcome("El staff ha desactivado los datos de voz en Noah AI.", "Voz desactivada")
+    period, days = _period(args)
+    try:
+        limit = max(1, min(int(args.get("limite") or 10), 25))
+    except (TypeError, ValueError):
+        limit = 10
+    await step.running(f"Calculando el top de {TOP_METRICS[metric]}…")
+
+    if metric == "mensajes_historico":
+        values, counted_at = get_bot_context(ctx.bot).message_activity.historic(ctx.guild.id)
+        if not values:
+            return ToolOutcome("El recuento histórico de mensajes aún no está listo (se calcula en segundo plano tras arrancar Noah). Usa la métrica «mensajes».", "Histórico aún no listo")
+        fmt = lambda value: f"{int(value)} mensajes"  # noqa: E731
+        when = " (desde siempre, según la búsqueda de Discord" + (f"; recontado el {_fmt_dt(datetime.fromtimestamp(counted_at, LOCAL_TZ))}" if counted_at else "") + ")"
+    elif metric == "mensajes":
+        values, fmt, when = _messages_in(ctx, days), (lambda value: f"{int(value)} mensajes"), f" ({_period_label(period, days)})"
+    elif metric == "voz":
+        values, fmt, when = _voice_in(ctx, days), format_duration, f" ({_period_label(period, days)})"
+    else:
+        values, when = _gachapon_values(ctx, metric), " (ahora mismo; no depende del periodo)"
+        unit = {"ecos": " ec", "pity": " de pity"}.get(metric, "")
+        fmt = lambda value: f"{gp_number(value)}{unit}"  # noqa: E731
+
+    humans = {member.id for member in ctx.guild.members if not member.bot}
+    rows = sorted(
+        ((user_id, value) for user_id, value in values.items() if user_id in humans and value > 0),
+        key=lambda row: (-row[1], row[0]),
+    )
+    if not rows:
+        return ToolOutcome(f"Nadie tiene {TOP_METRICS[metric]}{when}.{_data_note(ctx, metric, days)}", "Top vacío")
+    total = sum(value for _, value in rows)
+    lines = [f"Top de {TOP_METRICS[metric]}{when}, sin bots ni ex-miembros. {len(rows)} personas con algo; total {fmt(total)}.{_data_note(ctx, metric, days)}"]
+    for index, (user_id, value) in enumerate(rows[:limit], start=1):
+        share = f" · {round(100 * value / total)} % del total" if metric in ("mensajes", "mensajes_historico", "voz") and total else ""
+        lines.append(f"{index}. {_name(ctx.guild.get_member(user_id))}: {fmt(value)}{share}")
+    position = next((index for index, (user_id, _) in enumerate(rows, start=1) if user_id == ctx.asker.id), None)
+    if position is not None and position > limit:
+        lines.append(f"(Quien pregunta, {_name(ctx.asker)}, va en el puesto {position}: {fmt(rows[position - 1][1])}.)")
+    return ToolOutcome("\n".join(lines), f"Top de {_bold(TOP_METRICS[metric])}")
+
+
+def gp_number(value: float) -> str:
+    number = float(value)
+    return f"{int(number)}" if number.is_integer() else f"{number:.1f}"
+
+
+def _bar_summary(values: list[int], labels: list[str], top: int = 3) -> str:
+    total = sum(values)
+    if not total:
+        return "sin datos"
+    ranked = sorted(range(len(values)), key=lambda index: -values[index])[:top]
+    return ", ".join(f"{labels[index]} ({round(100 * values[index] / total)} %)" for index in ranked if values[index])
+
+
+async def tool_actividad_canales(ctx: ToolContext, args: dict[str, Any], step: Step) -> ToolOutcome:
+    from noah_bot.modules.bot_context import get_bot_context
+
+    store = get_bot_context(ctx.bot).message_activity
+    query = str(args.get("usuario") or "").strip()
+    period, days = _period(args)
+    hour_labels = [f"{hour:02d}:00-{hour:02d}:59" for hour in range(24)]
+
+    if query:
+        member, problem = await _member_or_outcome(ctx, query, step)
+        if problem is not None:
+            return problem
+        if member.id != ctx.asker.id and not ctx.allows("perfiles"):
+            return ToolOutcome("El staff ha desactivado los datos de perfiles de otras personas en Noah AI.", "Perfiles desactivados")
+        await step.running(f"Mirando dónde y cuándo escribe {_bold(_name(member))}…")
+        channels = store.user_channels(ctx.guild.id, member.id)
+        visible = [(ctx.guild.get_channel(channel_id), count) for channel_id, count in channels.items()]
+        shown = sorted(((channel, count) for channel, count in visible if _channel_visible(ctx, channel)), key=lambda row: -row[1])
+        hidden = sum(count for channel, count in visible if not _channel_visible(ctx, channel))
+        total = sum(channels.values())
+        lines = [f"Dónde y cuándo escribe {_name(member)} (cuenta de Noah desde el {store.since}; {total} mensajes contados):"]
+        if shown:
+            lines.append("Canales: " + "; ".join(f"#{channel.name} {count} ({round(100 * count / total)} %)" for channel, count in shown[:10]))
+        if hidden:
+            lines.append(f"Además {hidden} mensajes en canales que quien pregunta no ve.")
+        lines.append("Horas a las que más escribe (hora de España): " + _bar_summary(store.hours(ctx.guild.id, member.id), hour_labels))
+        lines.append("Días de la semana en que más escribe: " + _bar_summary(store.weekdays(ctx.guild.id, member.id), list(WEEKDAYS)))
+        series = store.daily_series(ctx.guild.id, 7, member.id)
+        lines.append("Últimos 7 días: " + ", ".join(f"{day[5:]}: {count}" for day, count in series))
+        return ToolOutcome("\n".join(lines), f"Revisado dónde escribe {_bold(_name(member))}")
+
+    await step.running("Calculando la actividad de los canales…")
+    totals = store.channel_totals(ctx.guild.id, days)
+    rows = sorted(
+        ((ctx.guild.get_channel(channel_id), count) for channel_id, count in totals.items()),
+        key=lambda row: -row[1],
+    )
+    rows = [(channel, count) for channel, count in rows if _channel_visible(ctx, channel)]
+    total = sum(count for _, count in rows)
+    lines = [f"Canales con más mensajes en {_period_label(period, days)} (solo los que ve quien pregunta; sin bots).{_data_note(ctx, 'mensajes', days)}"]
+    if not rows:
+        lines.append("Sin mensajes contados en ese periodo.")
+    for index, (channel, count) in enumerate(rows[:15], start=1):
+        lines.append(f"{index}. #{channel.name}: {count} mensajes ({round(100 * count / total)} %)")
+    lines.append("Horas con más mensajes del servidor (hora de España): " + _bar_summary(store.hours(ctx.guild.id), hour_labels, top=5))
+    lines.append("Días de la semana con más mensajes: " + _bar_summary(store.weekdays(ctx.guild.id), list(WEEKDAYS)))
+    series = store.daily_series(ctx.guild.id, 7)
+    lines.append("Mensajes por día, últimos 7 días: " + ", ".join(f"{day[5:]}: {count}" for day, count in series))
+    return ToolOutcome("\n".join(lines), "Revisada la actividad de los canales")
+
+
+async def tool_gachapon_usuario(ctx: ToolContext, args: dict[str, Any], step: Step) -> ToolOutcome:
+    from noah_bot.modules.bot_context import get_bot_context
+
+    query = str(args.get("usuario") or "").strip()
+    if query:
+        member, problem = await _member_or_outcome(ctx, query, step)
+        if problem is not None:
+            return problem
+    else:
+        member = ctx.asker
+    await step.running(f"Mirando el Gachapon de {_bold(_name(member))}…")
+    store = get_bot_context(ctx.bot).gachapon
+    cfg = store.config(ctx.guild.id)
+    user = store.user(ctx.guild.id, member.id)
+    lines = [
+        f"Gachapon de {_name(member)} (datos de Noah, al momento):",
+        f"- Ecos: {gp_number(user.get('coins', 0))} ec (máximo que ha llegado a tener: {gp_number(user.get('peak', 0))} ec).",
+        f"- Pity: {gp_number(user.get('pity', 0))} de {cfg.get('hard_pity')} para el destacado «{cfg.get('banner_name')}».",
+        f"- Ha ganado el destacado {int(user.get('won_banner', 0))} {'vez' if int(user.get('won_banner', 0)) == 1 else 'veces'}.",
+        f"- Guardado: {int(user.get('r_tokens', 0))} tiradas de cinta, {int(user.get('g_tokens', 0))} tiradas de gacha, "
+        f"{int(user.get('x_tokens', 0))} Boosted Tickets y {int(user.get('recharges', 0))} recargas de emergencia.",
+        f"- Colección: {len(set(user.get('objects', [])))} objetos distintos y {len(set(user.get('cosmetics', [])))} cosméticos.",
+        f"- Minutos en VC que le han dado ecos: {int(user.get('vc_minutes', 0))}.",
+        f"- Blackjacks de salida: {int(user.get('bj_naturals', 0))} · apuestas que ha abierto y se pagaron: {int(user.get('bets_hosted', 0))}.",
+    ]
+    history = store.history(ctx.guild.id, member.id, limit=8)
+    if history:
+        lines.append("Últimas jugadas:")
+        lines += [f"- {_fmt_dt(datetime.fromtimestamp(row['at'], LOCAL_TZ))} · {row['game']}: {row['text']}" for row in history]
+    for metric in ("ecos", "pity"):
+        values = _gachapon_values(ctx, metric)
+        humans = {person.id for person in ctx.guild.members if not person.bot}
+        ranked = sorted((uid for uid, value in values.items() if uid in humans and value > 0), key=lambda uid: -values[uid])
+        if member.id in ranked:
+            lines.append(f"Puesto en {metric}: {ranked.index(member.id) + 1} de {len(ranked)}.")
+    winners = store.winners(ctx.guild.id)[:5]
+    if winners:
+        lines.append("Últimos que han ganado el destacado en el servidor: " + "; ".join(
+            f"{_name(ctx.guild.get_member(int(row['user_id'])), 'ex-miembro')} ({row.get('prize')}, {_fmt_dt(datetime.fromtimestamp(row['at'], LOCAL_TZ))})"
+            for row in winners
+        ))
+    return ToolOutcome("\n".join(lines), f"Consultado el Gachapon de {_bold(_name(member))}")
+
+
+async def tool_estadisticas_servidor(ctx: ToolContext, args: dict[str, Any], step: Step) -> ToolOutcome:
+    from noah_bot.modules.bot_context import get_bot_context
+
+    await step.running("Calculando las estadísticas del servidor…")
+    context = get_bot_context(ctx.bot)
+    guild = ctx.guild
+    humans = [member for member in guild.members if not member.bot]
+    now = discord.utils.utcnow()
+    joined = sorted((member for member in humans if member.joined_at), key=lambda member: member.joined_at, reverse=True)
+    week = [member for member in joined if (now - member.joined_at).days < 7]
+    month = [member for member in joined if (now - member.joined_at).days < 30]
+    today = context.daily_stats.get_guild_user_stats(guild.id)
+    human_ids = {member.id for member in humans}
+    active_today = [uid for uid, data in today.items() if uid in human_ids and int(data.get("messages", 0)) > 0]
+    in_voice = [member for channel in guild.voice_channels + guild.stage_channels for member in channel.members if not member.bot]
+    lines = [
+        f"Estadísticas de {guild.name} (datos de Noah, sin bots):",
+        f"- Personas: {len(humans)} (y {guild.member_count - len(humans)} bots).",
+        f"- Han entrado en los últimos 7 días: {len(week)}; en los últimos 30: {len(month)}.",
+        "- Últimas en entrar: " + ", ".join(f"{_name(member)} ({_fmt_dt(member.joined_at)})" for member in joined[:5]),
+        f"- Hoy han escrito {len(active_today)} personas, {sum(int(data.get('messages', 0)) for uid, data in today.items() if uid in human_ids)} mensajes en total.",
+        f"- Ahora mismo en voz: {len(in_voice)} personas.",
+        f"- Boosts: {guild.premium_subscription_count} (nivel {guild.premium_tier}); boosters: {len(guild.premium_subscribers)}.",
+    ]
+    presentations = context.presentations
+    if presentations.get_channel_id(guild.id) is not None and ctx.allows("presentaciones"):
+        done = sum(1 for member in humans if presentations.has_completed(guild.id, member.id))
+        lines.append(f"- Presentadas: {done} de {len(humans)} ({round(100 * done / max(1, len(humans)))} %).")
+    month_messages = context.message_activity.totals(guild.id, 30)
+    if month_messages:
+        writers = [uid for uid in month_messages if uid in human_ids]
+        lines.append(f"- Mensajes contados en 30 días: {sum(month_messages[uid] for uid in writers)} de {len(writers)} personas.{_data_note(ctx, 'mensajes', 30)}")
+    roles = sorted((role for role in guild.roles if not role.is_default() and not role.managed), key=lambda role: -len(role.members))[:8]
+    if roles:
+        lines.append("- Roles con más gente: " + ", ".join(f"{role.name} ({len(role.members)})" for role in roles))
+    lines.append("Para rankings concretos usa top_servidor; para canales y horas, actividad_canales.")
+    return ToolOutcome("\n".join(lines), "Calculadas las estadísticas del servidor")
+
+
 async def tool_en_voz_ahora(ctx: ToolContext, args: dict[str, Any], step: Step) -> ToolOutcome:
     await step.running("Mirando quién está en voz ahora…")
     lines = []
@@ -1167,6 +1550,11 @@ def _data_text(ctx: ToolContext) -> str:
         if context.presentations.get_channel_id(guild_id) is not None:
             lines.append(f"- Personas que se han presentado: {context.presentations.completed_count(guild_id)}.")
     lines.append(f"- Registro de coincidencias y medias de voz desde el {context.voice_social.since}.")
+    lines.append(
+        f"- Cuántos mensajes escribe cada persona, en qué canal y a qué hora, desde el {context.message_activity.since} "
+        "(solo números, nunca el contenido), y un recuento diario de los mensajes de cada uno desde siempre con la búsqueda de Discord. "
+        "Con eso salen los rankings y estadísticas (ranking_actividad, top_servidor, actividad_canales)."
+    )
     lines.append(f"- Preguntas a Noah AI hoy en el servidor: {ctx.settings.total_today(guild_id)}.")
     lines.append(f"- Canales que Noah puede leer para este usuario: {len(readable_channels(ctx))}.")
     lines.append("- No se comparten: API keys, configuración interna, niveles de voz, ni el contenido de chats privados ajenos.")
@@ -1386,6 +1774,53 @@ TOOLS: list[ToolSpec] = [
     ToolSpec("perfil_usuario", "Ficha de un miembro: fechas, roles, presentación y resumen de voz.", _obj({"usuario": USER_PARAM}, ["usuario"]), tool_perfil_usuario, "Consultando perfil…", topics=("perfiles",)),
     ToolSpec("presentacion", "Busca y lee la presentación de un miembro en el canal de presentaciones.", _obj({"usuario": USER_PARAM}, ["usuario"]), tool_presentacion, "Buscando presentación…", topics=("presentaciones",)),
     ToolSpec("actividad_voz", "Última conexión a voz, si está conectado ahora y tiempo total.", _obj({"usuario": USER_PARAM}, ["usuario"]), tool_actividad_voz, "Consultando voz…", topics=("voz_actividad", "voz_medias")),
+    ToolSpec(
+        "ranking_actividad",
+        "Ranking de actividad de un miembro frente al resto del servidor (sin bots): su puesto, quién va justo delante y detrás y el top, "
+        f"en mensajes (últimos {RANKING_DAYS} días y hoy), tiempo en voz (últimos {RANKING_DAYS} días y hoy) y ecos del Gachapon, "
+        "más cuántos mensajes ha escrito en total. Úsala para «¿cómo voy en el ranking?», «¿quién habla más?», «¿quién es el más activo?»…",
+        _obj({"usuario": {"type": "string", "description": "Nombre, apodo o @ del miembro. Vacío: quien pregunta."}}),
+        tool_ranking_actividad,
+        "Calculando ranking…",
+    ),
+    ToolSpec(
+        "top_servidor",
+        "Top del servidor (sin bots) en una métrica: mensajes o voz (hoy, semana, mes o trimestre), mensajes_historico "
+        "(desde siempre, el ranking de mensajes de toda la vida), o del Gachapon "
+        "(ecos, pity, Boosted Tickets, tiradas de gacha, destacados ganados, objetos, cosméticos). "
+        "Para «¿quién es el más activo?», «¿quién habla más esta semana?», «¿quién tiene más ecos?»…",
+        _obj({
+            "metrica": {"type": "string", "enum": list(TOP_METRICS)},
+            "periodo": PERIOD_PARAM,
+            "limite": {"type": "integer", "description": "Cuántos puestos (1-25, por defecto 10)."},
+        }, ["metrica"]),
+        tool_top_servidor,
+        "Calculando top…",
+    ),
+    ToolSpec(
+        "actividad_canales",
+        "Sin usuario: canales con más mensajes en un periodo, horas y días de la semana con más actividad y mensajes por día. "
+        "Con usuario: en qué canales escribe más esa persona, a qué horas y qué días, y sus mensajes de la última semana.",
+        _obj({"usuario": {"type": "string", "description": "Opcional: nombre, apodo o @ del miembro."}, "periodo": PERIOD_PARAM}),
+        tool_actividad_canales,
+        "Mirando los canales…",
+    ),
+    ToolSpec(
+        "gachapon_usuario",
+        "Datos del Gachapon de un miembro: ecos, pity, destacados ganados, tiradas y Boosted Tickets guardados, colección, "
+        "últimas jugadas, su puesto, y quién ha ganado el destacado últimamente.",
+        _obj({"usuario": {"type": "string", "description": "Nombre, apodo o @ del miembro. Vacío: quien pregunta."}}),
+        tool_gachapon_usuario,
+        "Mirando el Gachapon…",
+    ),
+    ToolSpec(
+        "estadisticas_servidor",
+        "Estadísticas generales: cuánta gente hay, quién ha entrado últimamente, quién ha escrito hoy, cuántos hay en voz, "
+        "boosts, cuántos se han presentado, mensajes del mes y roles con más gente.",
+        _obj({}),
+        tool_estadisticas_servidor,
+        "Calculando estadísticas…",
+    ),
     ToolSpec("en_voz_ahora", "Quién está ahora mismo en cada canal de voz visible.", _obj({}), tool_en_voz_ahora, "Mirando la voz…", topics=("voz_actividad",)),
     ToolSpec("con_quien_habla", "A quién responde o menciona más un miembro en sus mensajes recientes.", _obj({"usuario": USER_PARAM}, ["usuario"]), tool_con_quien_habla, "Analizando conversaciones…", topics=("relaciones",)),
     ToolSpec(

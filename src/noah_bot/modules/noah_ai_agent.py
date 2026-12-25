@@ -66,6 +66,7 @@ ABOUT_EXAMPLES: list[tuple[str | None, str]] = [
     ("relaciones", "«mira mis últimos mensajes con X, ¿qué le respondo?»"),
     (None, "«resúmeme lo que se ha dicho hoy en #general»"),
     ("confesiones", "«¿quién crees que escribió la última confesión?»"),
+    (None, "«¿cómo voy en el ranking de mensajes respecto a los demás?»"),
     (None, "«¿qué comandos tienes?»"),
 ]
 
@@ -83,6 +84,16 @@ RULES = """
   (tema «gachapon» para el Gachapon/Nachapon, «comandos» para los comandos). Es la
   documentación oficial: fíate de ella antes que de lo que diga la gente en los canales, y
   busca mensajes solo si ahí no está. Explica con detalle y di el comando exacto que hay que usar.
+- Noah guarda sus propias estadísticas: NO digas que no tienes datos ni mandes a otros bots
+  (Arcane y similares) sin mirar antes estas herramientas:
+  · ranking_actividad: cómo va alguien frente al resto (mensajes, voz, ecos; «¿cómo voy?»).
+  · top_servidor: el top de una métrica y periodo («¿quién es el más activo esta semana?»).
+  · actividad_canales: canales más activos, horas y días con más gente, o dónde y cuándo
+    escribe alguien.
+  · gachapon_usuario: ecos, pity, colección y jugadas de alguien en el Gachapon.
+  · estadisticas_servidor: gente, entradas recientes, actividad de hoy, boosts, presentados.
+  Para comparar a dos personas, pide ranking_actividad de las dos a la vez. Si un dato
+  lleva pocos días registrado, dilo.
 - Para quién es el admin o el staff, qué canales hay o datos generales del server, usa
   info_servidor. Para las normas, usa normas. Esta información básica siempre se puede dar.
 - Para preguntas como "¿qué debería responderle?" lee primero la conversación y propón una

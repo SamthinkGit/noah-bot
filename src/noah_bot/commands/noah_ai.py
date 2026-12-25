@@ -22,7 +22,7 @@ from datetime import timedelta
 from typing import Any
 
 import discord
-from discord.ext import commands
+from discord.ext import commands, tasks
 
 from langsmith import trace
 
@@ -1321,11 +1321,31 @@ def register_ai_commands(bot: commands.Bot, noah_group: commands.Group) -> None:
             allowed_mentions=NONE,
         )
 
+    @tasks.loop(hours=1)
+    async def _refresh_message_totals() -> None:
+        # Recuento histórico de mensajes por persona (para los rankings de Noah AI).
+        # Corre cada hora, pero cada servidor solo se recuenta si han pasado 24 h.
+        from noah_bot.modules.bot_context import get_bot_context
+        from noah_bot.modules.message_activity import HISTORIC_REFRESH_HOURS, refresh_historic_totals
+
+        store = get_bot_context(bot).message_activity
+        for guild in list(bot.guilds):
+            _, counted_at = store.historic(guild.id)
+            if counted_at is not None and time.time() - counted_at < HISTORIC_REFRESH_HOURS * 3600:
+                continue
+            try:
+                counted = await refresh_historic_totals(bot, guild, store)
+                _log.info("Recuento histórico de mensajes de %s: %s personas", guild.id, counted)
+            except Exception:
+                _log.exception("No se ha podido hacer el recuento histórico de mensajes de %s", guild.id)
+
     @bot.listen("on_ready")
     async def _ai_ready() -> None:
         bot.add_view(AiPanelView())
         bot.add_dynamic_items(ThinkToggle, CloseChatButton)
         await noah_ai_emojis.load(bot)
+        if not _refresh_message_totals.is_running():
+            _refresh_message_totals.start()
 
     @bot.listen("on_message")
     async def _ai_on_message(message: discord.Message) -> None:

@@ -729,6 +729,10 @@ def register_noah_commands(bot: commands.Bot) -> None:
             message.author.id,
             message.author.display_name,
         )
+        # Para los rankings de actividad de Noah AI (solo cuántos, nunca el contenido).
+        channel = message.channel
+        channel_id = getattr(channel, "parent_id", None) if isinstance(channel, discord.Thread) else channel.id
+        context.message_activity.record(message.guild.id, message.author.id, channel_id, message.created_at)
 
     register_waifu_commands(noah)
     register_autogami_commands(bot, noah)
