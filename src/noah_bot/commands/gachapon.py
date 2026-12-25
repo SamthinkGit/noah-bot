@@ -384,10 +384,11 @@ def build_banner_view(guild: discord.Guild, store: gp.GachaponStore, session: Se
             _button("flip", f"Lanzar moneda (×{gp.TICKET_MULT} o nada)", discord.ButtonStyle.primary),
         ])
     elif mode == "reel":
-        tokens = user["r_tokens"]
+        free = store.has_free_spin(guild.id, session.player_id or 0)
+        tokens = user["r_tokens"] + int(free)  # la gratis de hoy va aparte de las compradas
         many = min(gp.MULTI_MAX, tokens) if tokens >= 2 else gp.MULTI_MAX
         rows.append([
-            _button("spin", "Tirar", GREY_BUTTON, disabled=tokens <= 0),
+            _button("spin", "Tirar gratis" if free else "Tirar", GREY_BUTTON, disabled=tokens <= 0),
             _button("spin", f"Tirar ×{many}", GREY_BUTTON, arg="x5", disabled=tokens < 2),
             _button("shop", "Comprar", GREY_BUTTON),
         ])
@@ -533,8 +534,8 @@ async def _prepare_mode(bot: discord.Client, guild: discord.Guild, session: Sess
     session.last = None
     session.touched = time.monotonic()
     if mode == "reel":
-        if store.claim_free_spin(guild.id, user_id):
-            session.last = "🎁 La primera tirada de cinta del día es gratis: ya la tienes."
+        if store.has_free_spin(guild.id, user_id):
+            session.last = "🎁 La primera tirada de cinta del día es gratis: pulsa **Tirar** y no gasta ninguna de las tuyas."
         still = await asyncio.to_thread(anim.render_roulette_still, cfg)
         session.screen = ("cinta.png", still)
     elif mode == "casino":
@@ -962,7 +963,9 @@ async def _spin(interaction: discord.Interaction, message: discord.Message, sess
     store = _store(bot)
     if not await _start(interaction, session):
         return
-    if not store.take_token(guild.id, interaction.user.id, "x" if boosted else "r"):
+    # La gratis del día va primero y no gasta tiradas compradas (el Boosted Ticket no la toca).
+    free = not boosted and store.take_free_spin(guild.id, interaction.user.id)
+    if not free and not store.take_token(guild.id, interaction.user.id, "x" if boosted else "r"):
         await _ephemeral(interaction, "No tienes Boosted Tickets." if boosted else "No te quedan tiradas de cinta. Compra con los botones.")
         return
     _freeze(session, store, guild.id, interaction.user.id)
@@ -999,7 +1002,8 @@ async def _spin_multi(interaction: discord.Interaction, message: discord.Message
     if boosted and int(store.user(guild.id, interaction.user.id).get("x_tokens", 0)) < gp.MULTI_MAX:
         await _ephemeral(interaction, f"Necesitas {gp.MULTI_MAX} Boosted Tickets para tirarlos de golpe.")
         return
-    count = store.take_tokens(guild.id, interaction.user.id, "x" if boosted else "r", gp.MULTI_MAX)
+    free = 0 if boosted else int(store.take_free_spin(guild.id, interaction.user.id))
+    count = free + store.take_tokens(guild.id, interaction.user.id, "x" if boosted else "r", gp.MULTI_MAX - free)
     if not count:
         await _ephemeral(interaction, "No tienes Boosted Tickets." if boosted else "No te quedan tiradas de cinta. Compra con los botones.")
         return
@@ -1485,6 +1489,11 @@ def _often(chance: float) -> str:
 # Novedades del nachapon, de la más nueva a la más vieja. Resumido: lo que nota quien juega.
 # Tipos: feature (algo nuevo), change (cambia cómo funciona), balance (pagos y precios), fix (arreglo).
 CHANGELOG: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
+    ("v1.6 · 25 dic 2026", (
+        ("change", "Blackjack: si el crupier tiene blackjack de salida ya no se dice al repartir; juegas tu mano y se descubre al final (gana a todo salvo a otro blackjack de salida)."),
+        ("change", "En la cinta, la casilla del Boosted Ticket pone «BOOSTED» en vez de «×10», para no confundirla con el 10 o nada."),
+        ("fix", "La tirada gratis del día se puede usar aunque tengas tiradas de cinta: va primero y no gasta ninguna de las tuyas."),
+    )),
     ("v1.5 · 25 dic 2026", (
         ("feature", "Top por categorías: `.nachapon top` con `--pity`, `--tickets` o `--nacha`, y `-n 20` para ver más puestos."),
         ("feature", "`.nachapon top --interactive`: un panel con botones para cambiar de categoría."),

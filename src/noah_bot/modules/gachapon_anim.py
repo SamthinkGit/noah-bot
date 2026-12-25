@@ -504,6 +504,8 @@ def _reel_result(cfg: dict[str, Any], reward: dict[str, Any], mult: int = 1) -> 
     tail = f" · ×{mult}" if mult > 1 else ""
     if reward["kind"] == "item":
         return str(reward.get("name", "Premio"))[:28], rar_name
+    if reward["kind"] == "ticket":
+        return "Boosted Ticket", f"{rar_name}{tail}"
     if reward["kind"] == "coins":
         big = f"+{roulette_value(cfg, reward) * mult}"
     elif reward["kind"] in ("spins", "gacha", "pity", "recharge") and mult > 1:
