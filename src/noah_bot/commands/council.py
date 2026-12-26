@@ -10,6 +10,11 @@ corregir mientras el poll esté abierto; los admins ven quién votó qué),
 envía el acta (con la conversación en un .txt), borra todos los mensajes y vuelve a
 ocultar el canal. El mensaje fijado trae botones para lo mismo.
 
+Puede haber varios consejos a la vez: si el canal fijo está ocupado, el siguiente abre un
+canal temporal con el mismo nombre y numerado (II, III…), que se borra al finalizar. Los
+comandos actúan sobre el consejo del canal donde se escriben; fuera de uno, si hay varios,
+se elige en privado. Cada consejo tiene sus propios excluidos, polls y acta.
+
 Todos los mensajes usan Components V2 con el mismo estilo: una caja con franja
 dorada, título, separadores finos y los botones dentro.
 """
@@ -42,6 +47,10 @@ from noah_bot.modules.council import (
     VOTE_OK,
     VOTE_SAME,
     CouncilStore,
+    council_key,
+    council_label,
+    excluded_ids,
+    numbered_name,
     parse_datetime,
     parse_options,
     poll_votes,
@@ -71,6 +80,7 @@ CONSOLE_TIMEOUT = 840
 VOTE_REPLY_TIMEOUT = 600
 POLL_REFRESH_DELAY = 1.0
 EXCLUDE_LIMIT = 25
+MAX_COUNCILS = 20
 MENTIONS_SHOWN = 20
 TEXT_LIMIT = 1500
 REQUIRED_PERMISSIONS = (
@@ -140,17 +150,28 @@ def _council_channel(
     return channel if isinstance(channel, discord.TextChannel) else None
 
 
-def _can_manage(member: discord.abc.User, store: CouncilStore) -> bool:
-    """Quien tenga el permiso y no esté excluido del consejo activo."""
-    if not can(member, "council.manage"):
+def _can_manage(member: discord.abc.User, council: dict[str, Any] | None = None) -> bool:
+    """Quien tenga el permiso y no esté excluido de ese consejo."""
+    if not isinstance(member, discord.Member) or not can(member, "council.manage"):
         return False
-    return isinstance(member, discord.Member) and member.id not in store.excluded_ids(member.guild.id)
+    return council is None or member.id not in excluded_ids(council)
+
+
+def _visible_councils(member: discord.abc.User, store: CouncilStore) -> list[dict[str, Any]]:
+    """Consejos que puede gestionar: los que le excluyen ni se le mencionan."""
+    if not isinstance(member, discord.Member):
+        return []
+    return [
+        council
+        for council in store.list_councils(member.guild.id)
+        if _can_manage(member, council)
+    ]
 
 
 def _can_vote(member: discord.abc.User, store: CouncilStore, active: dict[str, Any]) -> bool:
     if not isinstance(member, discord.Member) or member.bot:
         return False
-    if member.id in store.excluded_ids(member.guild.id):
+    if member.id in excluded_ids(active):
         return False
     if member.guild_permissions.administrator:
         return True
@@ -287,16 +308,20 @@ async def _edit_view(interaction: discord.Interaction, view: discord.ui.LayoutVi
         await interaction.response.edit_message(view=view)
 
 
-async def _check_manager(interaction: discord.Interaction, *, needs_active: bool = True) -> bool:
+async def _check_manager(
+    interaction: discord.Interaction, council_id: int | None = None
+) -> bool:
+    """Comprueba el permiso y, con `council_id`, que ese consejo siga abierto y no le excluya."""
     guild = interaction.guild
     store = _store(interaction.client)
-    if guild is None or not _can_manage(interaction.user, store):
+    council = store.get_council(guild.id, council_id) if guild is not None else None
+    if guild is None or not _can_manage(interaction.user, council):
         await _reply_private(
             interaction, "❌ No tienes permiso para gestionar el consejo (o estás excluido)."
         )
         return False
-    if needs_active and store.get_active(guild.id) is None:
-        await _reply_private(interaction, "❌ No hay ningún consejo abierto.")
+    if council_id is not None and council is None:
+        await _reply_private(interaction, "❌ Este consejo ya no está abierto.")
         return False
     return True
 
@@ -356,6 +381,41 @@ async def _create_fixed_channel(
     return channel
 
 
+async def _create_extra_channel(
+    guild: discord.Guild,
+    store: CouncilStore,
+    fixed: discord.TextChannel,
+    number: int,
+    excluded: list[discord.Member],
+    reason: str,
+) -> discord.TextChannel:
+    """Canal temporal para otro consejo: como el fijo, numerado y justo debajo de los demás."""
+    overwrites: dict[Any, discord.PermissionOverwrite] = {
+        guild.default_role: discord.PermissionOverwrite(view_channel=False),
+        guild.me: _bot_overwrite(),
+    }
+    role = _council_role(guild, store)
+    if role is not None:
+        overwrites[role] = discord.PermissionOverwrite(view_channel=False)
+    for member in excluded:
+        overwrites[member] = discord.PermissionOverwrite(view_channel=False)
+    channel = await guild.create_text_channel(
+        numbered_name(fixed.name, number),
+        category=fixed.category,
+        overwrites=overwrites,
+        topic="Consejo temporal · se borra al finalizar.",
+        reason=reason,
+    )
+    previous = fixed
+    for council in store.list_councils(guild.id):
+        other = _council_channel(guild, council)
+        if other is not None and 1 < int(council.get("number") or 1) < number:
+            previous = other
+    with suppress(discord.HTTPException, ValueError):
+        await channel.move(after=previous, category=fixed.category, reason=reason)
+    return channel
+
+
 async def _clear_messages(
     guild: discord.Guild, store: CouncilStore, channel: discord.TextChannel, reason: str
 ) -> discord.TextChannel:
@@ -409,24 +469,27 @@ class ControlButton(discord.ui.DynamicItem[discord.ui.Button], template=CONTROL_
     async def callback(self, interaction: discord.Interaction) -> None:
         guild = interaction.guild
         store = _store(interaction.client)
-        active = store.get_active(guild.id) if guild is not None else None
-        if guild is None or active is None or interaction.channel_id != active.get("channel_id"):
+        active = (
+            store.get_council(guild.id, interaction.channel_id) if guild is not None else None
+        )
+        if guild is None or active is None:
             await interaction.response.send_message(
                 "❌ Este consejo ya no está abierto.", ephemeral=True
             )
             return
-        if not await _check_manager(interaction):
+        council_id = council_key(active)
+        if not await _check_manager(interaction, council_id):
             return
         if self.action == "poll":
-            await interaction.response.send_modal(PollModal())
+            await interaction.response.send_modal(PollModal(council_id))
         elif self.action == "meet":
             await interaction.response.defer(ephemeral=True, thinking=True)
-            result = await _meet(guild, store, interaction.user)
+            result = await _meet(guild, store, council_id, interaction.user)
             await interaction.followup.send(result, ephemeral=True)
         elif self.action == "exclude":
-            await _open_exclusions(interaction)
+            await _open_exclusions(interaction, council_id)
         elif self.action == "finish":
-            await _open_finish(interaction)
+            await _open_finish(interaction, council_id)
 
 
 def _header_view(
@@ -438,7 +501,7 @@ def _header_view(
     met = parse_datetime(active.get("met_at"))
 
     box = _box()
-    subtitle = f"Consejo · abierto por <@{active.get('opened_by')}>"
+    subtitle = f"{council_label(active)} · abierto por <@{active.get('opened_by')}>"
     if opened is not None:
         subtitle += f" {_ts(opened, 'R')}"
     box.add_item(
@@ -465,7 +528,7 @@ def _header_view(
     else:
         box.add_item(_text(f"**🟢 Reunido** {_ts(met, 'R')}\nLo ven los admins y {role_text}."))
 
-    polls = store.list_polls(guild.id)
+    polls = store.list_polls(active)
     open_count = sum(1 for poll in polls if not poll.get("closed"))
     polls_text = (
         f"{len(polls)} · {_plural(open_count, 'abierto', 'abiertos')}" if polls else "ninguno"
@@ -473,7 +536,7 @@ def _header_view(
     box.add_item(
         _text(
             f"📊 **Polls** · {polls_text}\n"
-            f"🚫 **Excluidos** · {_mentions(sorted(store.excluded_ids(guild.id)))}"
+            f"🚫 **Excluidos** · {_mentions(sorted(excluded_ids(active)))}"
         )
     )
     box.add_item(_sep())
@@ -496,7 +559,7 @@ def _header_view(
 async def _send_header(
     guild: discord.Guild, store: CouncilStore, channel: discord.TextChannel
 ) -> None:
-    active = store.get_active(guild.id)
+    active = store.get_council(guild.id, channel.id)
     if active is None:
         return
     try:
@@ -507,13 +570,13 @@ async def _send_header(
     except discord.HTTPException:
         _log.exception("No se pudo publicar el mensaje principal del consejo")
         return
-    store.set_header(guild.id, header.id)
+    store.set_header(guild.id, channel.id, header.id)
     with suppress(discord.HTTPException):
         await header.pin(reason="Mensaje principal del consejo")
 
 
-async def _refresh_header(guild: discord.Guild, store: CouncilStore) -> None:
-    active = store.get_active(guild.id)
+async def _refresh_header(guild: discord.Guild, store: CouncilStore, council_id: int) -> None:
+    active = store.get_council(guild.id, council_id)
     channel = _council_channel(guild, active)
     if active is None or channel is None:
         return
@@ -595,11 +658,8 @@ async def _send_prompt(
 
 def _create_problems(guild: discord.Guild, store: CouncilStore) -> list[str]:
     problems = []
-    active = store.get_active(guild.id)
-    if active is not None:
-        channel = _council_channel(guild, active)
-        where = f" en {channel.mention}" if channel is not None else ""
-        problems.append(f"❌ Ya hay un consejo abierto{where}. Finalízalo antes de abrir otro.")
+    if len(store.list_councils(guild.id)) >= MAX_COUNCILS:
+        problems.append(f"❌ Ya hay {MAX_COUNCILS} consejos abiertos. Finaliza alguno antes.")
     if _council_role(guild, store) is None:
         problems.append("❌ Falta elegir el rol del consejo en `.noah council config`.")
     missing = _missing_permissions(guild)
@@ -630,7 +690,10 @@ class InitConsoleView(discord.ui.LayoutView):
         role = _council_role(guild, store)
         category = _category(guild, store)
         channel = _fixed_channel(guild, store)
-        if channel is not None:
+        if channel is not None and store.get_council(guild.id, channel.id) is not None:
+            name = numbered_name(channel.name, store.next_extra_number(guild.id))
+            where = f"{channel.mention} está ocupado: se creará **{name}** y se borrará al finalizar"
+        elif channel is not None:
             where = f"Será en {channel.mention}"
         else:
             in_category = f" en **{category.name}**" if category is not None else ""
@@ -776,7 +839,7 @@ class TopicModal(discord.ui.Modal):
 
 
 async def _open_console(interaction: discord.Interaction) -> bool:
-    if not await _check_manager(interaction, needs_active=False):
+    if not await _check_manager(interaction):
         return False
     guild = interaction.guild
     assert guild is not None
@@ -788,7 +851,7 @@ async def _open_console(interaction: discord.Interaction) -> bool:
 async def _create_council(interaction: discord.Interaction, console: InitConsoleView) -> None:
     guild = console.guild
     store = console.store
-    if not await _check_manager(interaction, needs_active=False):
+    if not await _check_manager(interaction):
         return
     await interaction.response.defer()
 
@@ -800,18 +863,26 @@ async def _create_council(interaction: discord.Interaction, console: InitConsole
             return
 
         reason = f"Consejo abierto por {interaction.user}"
-        excluded = []
+        members = [
+            member
+            for user_id in console.excluded
+            if (member := guild.get_member(user_id)) is not None
+        ]
+        number = 1
         try:
             channel = _fixed_channel(guild, store)
             if channel is None:
                 channel = await _create_fixed_channel(guild, store, reason)
+            elif store.get_council(guild.id, channel.id) is not None:
+                number = store.next_extra_number(guild.id)
+                channel = await _create_extra_channel(
+                    guild, store, channel, number, members, reason
+                )
             else:
                 await _hide_channel(guild, store, channel, reason)
-            for user_id in console.excluded:
-                member = guild.get_member(user_id)
-                if member is not None:
+            if number == 1:
+                for member in members:
                     await channel.set_permissions(member, view_channel=False, reason=reason)
-                    excluded.append(member.id)
         except discord.HTTPException:
             _log.exception("No se pudo preparar el canal del consejo")
             await interaction.followup.send(
@@ -821,13 +892,15 @@ async def _create_council(interaction: discord.Interaction, console: InitConsole
             )
             return
 
-        store.start(
+        council = store.start(
             guild.id,
             channel_id=channel.id,
             topic=console.topic,
             description=console.description,
             opened_by=interaction.user.id,
-            excluded=excluded,
+            excluded=[member.id for member in members],
+            number=number,
+            temporary=number > 1,
         )
         await _send_header(guild, store, channel)
 
@@ -835,7 +908,7 @@ async def _create_council(interaction: discord.Interaction, console: InitConsole
     await _edit_view(
         interaction,
         _note_view(
-            "### ✅ Consejo abierto\n"
+            f"### ✅ {council_label(council)} abierto\n"
             f"**{_truncate(console.topic, 100)}** ya está en {channel.mention}.\n"
             "-# De momento solo lo ven los admins. Crea polls y, cuando esté listo, pulsa "
             "📣 Reunir consejo.",
@@ -848,11 +921,13 @@ async def _create_council(interaction: discord.Interaction, console: InitConsole
 # Reunir al consejo
 
 
-async def _meet(guild: discord.Guild, store: CouncilStore, actor: discord.abc.User) -> str:
+async def _meet(
+    guild: discord.Guild, store: CouncilStore, council_id: int, actor: discord.abc.User
+) -> str:
     async with _guild_lock(guild.id):
-        active = store.get_active(guild.id)
+        active = store.get_council(guild.id, council_id)
         if active is None:
-            return "❌ No hay ningún consejo abierto."
+            return "❌ Este consejo ya no está abierto."
         if active.get("met_at"):
             return "ℹ️ El consejo ya está reunido."
         channel = _council_channel(guild, active)
@@ -872,10 +947,10 @@ async def _meet(guild: discord.Guild, store: CouncilStore, actor: discord.abc.Us
             )
         except discord.HTTPException:
             return "❌ No he podido dar acceso al rol del consejo. Revisa mis permisos."
-        store.mark_met(guild.id)
+        store.mark_met(guild.id, council_id)
 
-    await _refresh_header(guild, store)
-    for poll in store.list_polls(guild.id):
+    await _refresh_header(guild, store, council_id)
+    for poll in store.list_polls(active):
         if not poll.get("closed"):
             _request_poll_refresh(guild, store, poll["id"])
 
@@ -902,13 +977,19 @@ async def _meet(guild: discord.Guild, store: CouncilStore, actor: discord.abc.Us
 
 class ExclusionsView(discord.ui.LayoutView):
     def __init__(
-        self, guild: discord.Guild, store: CouncilStore, author_id: int, last: str = ""
+        self,
+        guild: discord.Guild,
+        store: CouncilStore,
+        council_id: int,
+        author_id: int,
+        last: str = "",
     ) -> None:
         super().__init__(timeout=CONSOLE_TIMEOUT)
         self.guild = guild
         self.store = store
+        self.council_id = council_id
         self.author_id = author_id
-        excluded = sorted(store.excluded_ids(guild.id))
+        excluded = sorted(excluded_ids(store.get_council(guild.id, council_id) or {}))
 
         box = _box()
         box.add_item(
@@ -942,7 +1023,7 @@ class ExclusionsView(discord.ui.LayoutView):
         self.add_item(box)
 
     async def _on_select(self, interaction: discord.Interaction) -> None:
-        if not await _check_manager(interaction):
+        if not await _check_manager(interaction, self.council_id):
             return
         await interaction.response.defer()
         selected = {
@@ -950,27 +1031,38 @@ class ExclusionsView(discord.ui.LayoutView):
             for user in self.select.values
             if not user.bot and user.id != interaction.user.id
         }
-        last = await _apply_exclusions(self.guild, self.store, selected, interaction.user)
+        last = await _apply_exclusions(
+            self.guild, self.store, self.council_id, selected, interaction.user
+        )
         self.stop()
-        await _edit_view(interaction, ExclusionsView(self.guild, self.store, self.author_id, last))
+        await _edit_view(
+            interaction,
+            ExclusionsView(self.guild, self.store, self.council_id, self.author_id, last),
+        )
 
     async def _done(self, interaction: discord.Interaction) -> None:
         self.stop()
-        excluded = sorted(self.store.excluded_ids(self.guild.id))
+        excluded = sorted(
+            excluded_ids(self.store.get_council(self.guild.id, self.council_id) or {})
+        )
         await interaction.response.edit_message(
             view=_note_view(f"### 🚫 Exclusiones guardadas\n**Excluidos** · {_mentions(excluded)}")
         )
 
 
 async def _apply_exclusions(
-    guild: discord.Guild, store: CouncilStore, selected: set[int], actor: discord.abc.User
+    guild: discord.Guild,
+    store: CouncilStore,
+    council_id: int,
+    selected: set[int],
+    actor: discord.abc.User,
 ) -> str:
     async with _guild_lock(guild.id):
-        active = store.get_active(guild.id)
+        active = store.get_council(guild.id, council_id)
         channel = _council_channel(guild, active)
         if active is None or channel is None:
             return "❌ El consejo ya no está abierto."
-        before = store.excluded_ids(guild.id)
+        before = excluded_ids(active)
         added, removed, failed = [], [], []
         reason = f"Exclusiones del consejo cambiadas por {actor}"
         for user_id in sorted(selected - before):
@@ -991,10 +1083,10 @@ async def _apply_exclusions(
             except discord.HTTPException:
                 failed.append(user_id)
         final = (before | set(added)) - set(removed)
-        touched = store.set_excluded(guild.id, final)
+        touched = store.set_excluded(guild.id, council_id, final)
 
-    await _refresh_header(guild, store)
-    for poll in store.list_polls(guild.id):
+    await _refresh_header(guild, store, council_id)
+    for poll in store.list_polls(active):
         if not poll.get("closed"):
             _request_poll_refresh(guild, store, poll["id"])
 
@@ -1012,13 +1104,13 @@ async def _apply_exclusions(
     return "\n".join(parts) or "Sin cambios."
 
 
-async def _open_exclusions(interaction: discord.Interaction) -> bool:
-    if not await _check_manager(interaction):
+async def _open_exclusions(interaction: discord.Interaction, council_id: int) -> bool:
+    if not await _check_manager(interaction, council_id):
         return False
     guild = interaction.guild
     assert guild is not None
     await interaction.response.send_message(
-        view=ExclusionsView(guild, _store(interaction.client), interaction.user.id),
+        view=ExclusionsView(guild, _store(interaction.client), council_id, interaction.user.id),
         ephemeral=True,
     )
     return True
@@ -1155,7 +1247,7 @@ def _poll_view(
 
 
 async def _refresh_poll(guild: discord.Guild, store: CouncilStore, poll_id: str) -> None:
-    active = store.get_active(guild.id)
+    active = store.council_of_poll(guild.id, poll_id)
     poll = store.get_poll(guild.id, poll_id)
     channel = _council_channel(guild, active)
     if active is None or poll is None or channel is None or not poll.get("message_id"):
@@ -1187,8 +1279,9 @@ def _request_poll_refresh(guild: discord.Guild, store: CouncilStore, poll_id: st
 
 
 class PollModal(discord.ui.Modal):
-    def __init__(self, values: dict[str, str] | None = None) -> None:
+    def __init__(self, council_id: int, values: dict[str, str] | None = None) -> None:
         super().__init__(title="Nuevo poll del consejo", timeout=900)
+        self.council_id = council_id
         values = values or {}
         self.question_input = discord.ui.TextInput(
             max_length=QUESTION_MAX_LENGTH,
@@ -1239,7 +1332,7 @@ class PollModal(discord.ui.Modal):
         )
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        if not await _check_manager(interaction):
+        if not await _check_manager(interaction, self.council_id):
             return
         values = {
             "question": self.question_input.value,
@@ -1251,7 +1344,7 @@ class PollModal(discord.ui.Modal):
             options = parse_options(values["options"])
         except ValueError as error:
             await interaction.response.send_message(
-                f"❌ {error}", view=PollRetryView(values), ephemeral=True
+                f"❌ {error}", view=PollRetryView(self.council_id, values), ephemeral=True
             )
             return
 
@@ -1261,6 +1354,7 @@ class PollModal(discord.ui.Modal):
         result = await _publish_poll(
             guild,
             _store(interaction.client),
+            self.council_id,
             question,
             options,
             live=values["results"] == "live",
@@ -1274,31 +1368,38 @@ class PollModal(discord.ui.Modal):
 
 
 class PollRetryView(discord.ui.View):
-    def __init__(self, values: dict[str, str]) -> None:
+    def __init__(self, council_id: int, values: dict[str, str]) -> None:
         super().__init__(timeout=CONSOLE_TIMEOUT)
+        self.council_id = council_id
         self.values = values
 
     @discord.ui.button(label="Corregir", emoji="✏️", style=discord.ButtonStyle.primary)
     async def retry(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         _ = button
-        await interaction.response.send_modal(PollModal(self.values))
+        await interaction.response.send_modal(PollModal(self.council_id, self.values))
 
 
 async def _publish_poll(
     guild: discord.Guild,
     store: CouncilStore,
+    council_id: int,
     question: str,
     options: list[str],
     *,
     live: bool,
     author: discord.abc.User,
 ) -> str:
-    active = store.get_active(guild.id)
+    active = store.get_council(guild.id, council_id)
     channel = _council_channel(guild, active)
     if active is None or channel is None:
         return "❌ El consejo ya no está abierto."
     poll = store.add_poll(
-        guild.id, question=question, options=options, live=live, created_by=author.id
+        guild.id,
+        council_id,
+        question=question,
+        options=options,
+        live=live,
+        created_by=author.id,
     )
     if poll is None:
         return "❌ El consejo ya no está abierto."
@@ -1309,7 +1410,7 @@ async def _publish_poll(
         store.remove_poll(guild.id, poll["id"])
         return f"❌ No he podido publicar el poll en {channel.mention}."
     store.set_poll_message(guild.id, poll["id"], message.id)
-    await _refresh_header(guild, store)
+    await _refresh_header(guild, store, council_id)
     return f"✅ Poll publicado: {message.jump_url}"
 
 
@@ -1318,7 +1419,7 @@ async def _poll_action(
 ) -> None:
     guild = interaction.guild
     store = _store(interaction.client)
-    active = store.get_active(guild.id) if guild is not None else None
+    active = store.council_of_poll(guild.id, poll_id) if guild is not None else None
     poll = store.get_poll(guild.id, poll_id) if guild is not None else None
     if guild is None or active is None or poll is None:
         await interaction.response.send_message("❌ Este poll ya no existe.", ephemeral=True)
@@ -1327,7 +1428,7 @@ async def _poll_action(
     if action == "vote" and index is not None:
         await _vote(interaction, guild, store, active, poll_id, index)
         return
-    if not _can_manage(interaction.user, store):
+    if not _can_manage(interaction.user, active):
         what = "ver quién votó qué" if action == "votes" else "cerrar el poll"
         await interaction.response.send_message(
             f"🔒 No tienes permiso para {what}. Tu voto es anónimo para el resto del consejo.",
@@ -1453,7 +1554,7 @@ class VoteReplyView(discord.ui.LayoutView):
         return _choose
 
     async def _change(self, interaction: discord.Interaction, index: int) -> None:
-        active = self.store.get_active(self.guild.id)
+        active = self.store.council_of_poll(self.guild.id, self.poll_id)
         if active is None or not _can_vote(interaction.user, self.store, active):
             await interaction.response.edit_message(
                 view=_note_view("❌ Ya no puedes votar en este consejo.", CLOSED_COLOR)
@@ -1514,7 +1615,7 @@ class PollAdminView(discord.ui.LayoutView):
         self.store = store
         self.poll_id = poll_id
 
-        active = store.get_active(guild.id)
+        active = store.council_of_poll(guild.id, poll_id)
         poll = store.get_poll(guild.id, poll_id)
         if active is None or poll is None:
             box = _box(CLOSED_COLOR)
@@ -1566,15 +1667,21 @@ class PollAdminView(discord.ui.LayoutView):
             )
         self.add_item(box)
 
+    async def _check(self, interaction: discord.Interaction) -> bool:
+        council = self.store.council_of_poll(self.guild.id, self.poll_id)
+        return await _check_manager(interaction, council_key(council) if council else 0)
+
     async def _redraw(self, interaction: discord.Interaction) -> None:
         self.stop()
         await _edit_view(interaction, PollAdminView(self.guild, self.store, self.poll_id))
 
     async def _update(self, interaction: discord.Interaction) -> None:
+        if not await self._check(interaction):
+            return
         await self._redraw(interaction)
 
     async def _toggle(self, interaction: discord.Interaction) -> None:
-        if not await _check_manager(interaction):
+        if not await self._check(interaction):
             return
         poll = self.store.get_poll(self.guild.id, self.poll_id)
         if poll is not None and not poll.get("closed"):
@@ -1584,7 +1691,7 @@ class PollAdminView(discord.ui.LayoutView):
         await self._redraw(interaction)
 
     async def _close(self, interaction: discord.Interaction) -> None:
-        if not await _check_manager(interaction):
+        if not await self._check(interaction):
             return
         await interaction.response.defer()
         await _close_poll(self.guild, self.store, self.poll_id)
@@ -1593,14 +1700,15 @@ class PollAdminView(discord.ui.LayoutView):
 
 async def _close_poll(guild: discord.Guild, store: CouncilStore, poll_id: str) -> bool:
     async with _poll_lock(poll_id):
+        council = store.council_of_poll(guild.id, poll_id)
         closed = store.close_poll(guild.id, poll_id)
-    if not closed:
+    if council is None or not closed:
         return False
     await _refresh_poll(guild, store, poll_id)
-    await _refresh_header(guild, store)
+    await _refresh_header(guild, store, council_key(council))
 
     poll = store.get_poll(guild.id, poll_id)
-    channel = _council_channel(guild, store.get_active(guild.id))
+    channel = _council_channel(guild, council)
     if poll is not None and channel is not None:
         reference = (
             channel.get_partial_message(int(poll["message_id"])) if poll.get("message_id") else None
@@ -1675,9 +1783,9 @@ def _acta_text(
     ended_at: datetime,
     lost: bool,
 ) -> str:
-    excluded = store.excluded_ids(guild.id)
+    excluded = excluded_ids(active)
     lines = [
-        f"ACTA DEL CONSEJO · {guild.name}",
+        f"ACTA DEL {council_label(active).upper()} · {guild.name}",
         "=" * 60,
         f"Tema: {active.get('topic') or 'Sin tema'}",
         f"Descripción: {active.get('description') or '—'}",
@@ -1694,7 +1802,7 @@ def _acta_text(
         "VOTACIONES",
         "-" * 60,
     ]
-    polls = store.list_polls(guild.id)
+    polls = store.list_polls(active)
     if not polls:
         lines.append("Sin votaciones.")
     for number, poll in enumerate(polls, start=1):
@@ -1737,7 +1845,7 @@ def _acta_view(
     box.add_item(
         _text(
             f"## 📜 Acta · {_truncate(active.get('topic') or 'Sin tema', 200)}\n"
-            f"-# Consejo finalizado {_ts(ended_at, 'f')}"
+            f"-# {council_label(active)} finalizado {_ts(ended_at, 'f')}"
         )
     )
     description = str(active.get("description") or "").strip()
@@ -1757,13 +1865,13 @@ def _acta_view(
     box.add_item(
         _text(
             f"**Escribieron** · {_mentions(sorted(participants))}\n"
-            f"**🚫 Excluidos** · {_mentions(sorted(store.excluded_ids(guild.id)))}"
+            f"**🚫 Excluidos** · {_mentions(sorted(excluded_ids(active)))}"
         )
     )
     box.add_item(_sep())
     poll_lines = [
         f"📊 **{_truncate(poll.get('question') or '', 90)}**\n{_result_text(poll)}"
-        for poll in store.list_polls(guild.id)
+        for poll in store.list_polls(active)
     ]
     box.add_item(_text(_block("\n".join(poll_lines) or "📊 Sin votaciones", 1200)))
     box.add_item(_sep())
@@ -1787,7 +1895,8 @@ async def _deliver_acta(
 ) -> str | None:
     """Publica el acta en el canal de actas o, si no se puede, por MD a quien finaliza."""
     data = text.encode("utf-8")
-    filename = f"acta-consejo-{_local(ended_at):%Y%m%d-%H%M}.txt"
+    slug = council_label(active).lower().replace(" ", "-")
+    filename = f"acta-{slug}-{_local(ended_at):%Y%m%d-%H%M}.txt"
 
     targets: list[tuple[discord.abc.Messageable, str]] = []
     log_channel = _log_channel(guild, store)
@@ -1818,14 +1927,14 @@ async def _deliver_acta(
 
 
 async def _finish_council(
-    guild: discord.Guild, store: CouncilStore, actor: discord.abc.User
+    guild: discord.Guild, store: CouncilStore, council_id: int, actor: discord.abc.User
 ) -> str:
     async with _guild_lock(guild.id):
-        active = store.get_active(guild.id)
+        active = store.get_council(guild.id, council_id)
         if active is None:
-            return "❌ No hay ningún consejo abierto."
+            return "❌ Este consejo ya no está abierto."
         channel = _council_channel(guild, active)
-        store.close_all_polls(guild.id)
+        store.close_all_polls(active)
         ended_at = _now()
         transcript, participants = (
             await _collect_transcript(channel) if channel is not None else (None, set())
@@ -1850,24 +1959,55 @@ async def _finish_council(
             ended_at=ended_at,
         )
         if delivered_to is None:
-            for poll in store.list_polls(guild.id):
+            for poll in store.list_polls(active):
                 await _refresh_poll(guild, store, poll["id"])
-            await _refresh_header(guild, store)
+            await _refresh_header(guild, store, council_id)
             return (
-                "❌ No he podido enviar el acta (ni al canal de actas ni por MD), así que no he "
-                "vaciado el canal. Revisa `.noah council config` o abre tus MD."
+                "❌ No he podido enviar el acta (ni al canal de actas ni por MD), así que el "
+                "canal sigue como estaba. Revisa `.noah council config` o abre tus MD."
             )
 
-        excluded = store.excluded_ids(guild.id)
-        store.end(guild.id)
+        store.end(guild.id, council_id)
+        if active.get("temporary"):
+            problem = await _delete_extra(guild, store, channel, actor)
+            if problem is not None:
+                return f"⚠️ Acta enviada a {delivered_to}, pero {problem}."
+            return (
+                f"✅ {council_label(active)} finalizado. Acta enviada a {delivered_to}; "
+                "su canal se ha borrado."
+            )
         if channel is not None:
-            problem = await _reset_channel(guild, store, channel, excluded, actor)
+            problem = await _reset_channel(guild, store, channel, excluded_ids(active), actor)
             if problem is not None:
                 return f"⚠️ Acta enviada a {delivered_to}, pero {problem}."
     return (
         f"✅ Consejo finalizado. Acta enviada a {delivered_to}; el canal queda vacío y oculto "
         "hasta el próximo consejo."
     )
+
+
+async def _delete_extra(
+    guild: discord.Guild,
+    store: CouncilStore,
+    channel: discord.TextChannel | None,
+    actor: discord.abc.User,
+) -> str | None:
+    """Borra el canal temporal o, si no se puede, al menos lo deja oculto."""
+    if channel is None:
+        return None
+    reason = f"Consejo finalizado por {actor}"
+    try:
+        await channel.delete(reason=reason)
+    except discord.NotFound:
+        return None
+    except discord.HTTPException:
+        _log.warning("No se pudo borrar un canal temporal del consejo", exc_info=True)
+        try:
+            await _hide_channel(guild, store, channel, reason)
+        except discord.HTTPException:
+            return f"no he podido borrar ni ocultar {channel.mention}: bórralo a mano"
+        return f"no he podido borrar {channel.mention}: queda oculto, bórralo a mano"
+    return None
 
 
 async def _reset_channel(
@@ -1896,13 +2036,15 @@ async def _reset_channel(
     return " y ".join(problems) or None
 
 
-async def _handle_lost_channel(guild: discord.Guild, store: CouncilStore) -> None:
+async def _handle_lost_channel(
+    guild: discord.Guild, store: CouncilStore, council_id: int
+) -> None:
     """El canal se borró a mano (o desapareció con el bot apagado): acta sin conversación."""
     async with _guild_lock(guild.id):
-        active = store.get_active(guild.id)
+        active = store.get_council(guild.id, council_id)
         if active is None or _council_channel(guild, active) is not None:
             return
-        store.close_all_polls(guild.id)
+        store.close_all_polls(active)
         ended_at = _now()
         text = _acta_text(
             guild,
@@ -1917,28 +2059,35 @@ async def _handle_lost_channel(guild: discord.Guild, store: CouncilStore) -> Non
         await _deliver_acta(
             guild, store, active, participants=set(), actor=None, text=text, ended_at=ended_at
         )
-        store.end(guild.id)
-        if store.get_channel_id(guild.id) == active.get("channel_id"):
+        store.end(guild.id, council_id)
+        if store.get_channel_id(guild.id) == council_id:
             store.set_channel(guild.id, None)
 
 
 class FinishConfirmView(discord.ui.LayoutView):
-    def __init__(self, guild: discord.Guild, store: CouncilStore) -> None:
+    def __init__(self, guild: discord.Guild, store: CouncilStore, council_id: int) -> None:
         super().__init__(timeout=PROMPT_TIMEOUT * 2)
+        self.council_id = council_id
         self.guild = guild
         self.store = store
 
-        active = store.get_active(guild.id) or {}
+        active = store.get_council(guild.id, council_id) or {}
         log_channel = _log_channel(guild, store)
         destination = (
             log_channel.mention if log_channel is not None else "tus MD (no hay canal de actas)"
         )
-        open_polls = sum(1 for poll in store.list_polls(guild.id) if not poll.get("closed"))
+        open_polls = sum(1 for poll in store.list_polls(active) if not poll.get("closed"))
+
+        cleanup = (
+            "🗑️ El canal se **borrará** con todos sus mensajes."
+            if active.get("temporary")
+            else "🧹 Se borrarán **todos los mensajes** y el canal volverá a quedar oculto."
+        )
 
         box = _box(DANGER_COLOR)
         box.add_item(
             _text(
-                "### 🏁 Finalizar consejo\n"
+                f"### 🏁 Finalizar {council_label(active)}\n"
                 f"-# {_truncate(active.get('topic') or 'Sin tema', 150)}"
             )
         )
@@ -1947,7 +2096,7 @@ class FinishConfirmView(discord.ui.LayoutView):
             _text(
                 f"🔒 Se cerrarán {_plural(open_polls, 'poll abierto', 'polls abiertos')}.\n"
                 f"📜 El acta (con la conversación y quién votó qué) irá a {destination}.\n"
-                "🧹 Se borrarán **todos los mensajes** y el canal volverá a quedar oculto."
+                f"{cleanup}"
             )
         )
         box.add_item(_text("-# No se puede deshacer."))
@@ -1961,13 +2110,15 @@ class FinishConfirmView(discord.ui.LayoutView):
         self.add_item(box)
 
     async def _confirm(self, interaction: discord.Interaction) -> None:
-        if not await _check_manager(interaction):
+        if not await _check_manager(interaction, self.council_id):
             return
         self.stop()
         await interaction.response.edit_message(
             view=_note_view("⏳ Cerrando los polls y generando el acta…")
         )
-        result = await _finish_council(self.guild, self.store, interaction.user)
+        result = await _finish_council(
+            self.guild, self.store, self.council_id, interaction.user
+        )
         color = SUCCESS_COLOR if result.startswith("✅") else DANGER_COLOR
         with suppress(discord.HTTPException):
             await interaction.edit_original_response(view=_note_view(result, color))
@@ -1979,13 +2130,130 @@ class FinishConfirmView(discord.ui.LayoutView):
         )
 
 
-async def _open_finish(interaction: discord.Interaction) -> bool:
-    if not await _check_manager(interaction):
+async def _open_finish(interaction: discord.Interaction, council_id: int) -> bool:
+    if not await _check_manager(interaction, council_id):
         return False
     guild = interaction.guild
     assert guild is not None
     await interaction.response.send_message(
-        view=FinishConfirmView(guild, _store(interaction.client)), ephemeral=True
+        view=FinishConfirmView(guild, _store(interaction.client), council_id), ephemeral=True
+    )
+    return True
+
+
+# ---------------------------------------------------------------------------
+# Varios consejos a la vez: elegir uno y verlos todos
+
+
+async def _open_poll(interaction: discord.Interaction, council_id: int) -> bool:
+    if not await _check_manager(interaction, council_id):
+        return False
+    await interaction.response.send_modal(PollModal(council_id))
+    return True
+
+
+async def _open_meet(interaction: discord.Interaction, council_id: int) -> bool:
+    if not await _check_manager(interaction, council_id):
+        return False
+    guild = interaction.guild
+    assert guild is not None
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    result = await _meet(guild, _store(interaction.client), council_id, interaction.user)
+    await interaction.followup.send(result, ephemeral=True)
+    return True
+
+
+class CouncilPickView(discord.ui.LayoutView):
+    """Selector privado cuando hay varios consejos y el comando se usa fuera de ellos."""
+
+    def __init__(
+        self,
+        councils: list[dict[str, Any]],
+        opener: Callable[[discord.Interaction, int], Awaitable[bool]],
+        origin: discord.Interaction,
+    ) -> None:
+        super().__init__(timeout=CONSOLE_TIMEOUT)
+        self.opener = opener
+        self.origin = origin
+        self.select = discord.ui.Select(
+            placeholder="Elige el consejo",
+            options=[
+                discord.SelectOption(
+                    label=_truncate(council.get("topic") or "Sin tema", 100),
+                    value=str(council_key(council)),
+                    description=council_label(council),
+                    emoji="🟢" if council.get("met_at") else "🔒",
+                )
+                for council in councils
+            ],
+        )
+        self.select.callback = self._on_pick
+        box = _box()
+        box.add_item(_text("### 📌 ¿En qué consejo?\n-# Hay varios abiertos a la vez."))
+        box.add_item(_row(self.select))
+        self.add_item(box)
+
+    async def _on_pick(self, interaction: discord.Interaction) -> None:
+        if not await self.opener(interaction, int(self.select.values[0])):
+            return
+        self.stop()
+        with suppress(discord.HTTPException):
+            await self.origin.delete_original_response()
+
+
+def _pick_opener(
+    opener: Callable[[discord.Interaction, int], Awaitable[bool]],
+) -> Callable[[discord.Interaction], Awaitable[bool]]:
+    async def _open_picker(interaction: discord.Interaction) -> bool:
+        if not await _check_manager(interaction):
+            return False
+        councils = _visible_councils(interaction.user, _store(interaction.client))
+        if not councils:
+            await _reply_private(interaction, "❌ No hay ningún consejo abierto.")
+            return False
+        await interaction.response.send_message(
+            view=CouncilPickView(councils, opener, interaction), ephemeral=True
+        )
+        return True
+
+    return _open_picker
+
+
+def _list_view(
+    guild: discord.Guild, store: CouncilStore, councils: list[dict[str, Any]]
+) -> discord.ui.LayoutView:
+    blocks = []
+    for council in councils:
+        channel = _council_channel(guild, council)
+        polls = store.list_polls(council)
+        open_count = sum(1 for poll in polls if not poll.get("closed"))
+        state = "🟢 reunido" if council.get("met_at") else "🔒 en preparación"
+        opened = parse_datetime(council.get("opened_at"))
+        blocks.append(
+            f"**{council_label(council)}** · {_truncate(council.get('topic') or 'Sin tema', 50)}\n"
+            f"-# {channel.mention if channel is not None else 'sin canal'} · {state} · "
+            f"{_plural(open_count, 'poll abierto', 'polls abiertos')}"
+            + (f" · {_ts(opened, 'R')}" if opened is not None else "")
+        )
+    box = _box()
+    box.add_item(_text("### 📌 Consejos abiertos"))
+    box.add_item(_sep())
+    box.add_item(_text("\n".join(blocks) or "💤 No hay ningún consejo abierto."))
+    view = discord.ui.LayoutView()
+    view.add_item(box)
+    return view
+
+
+async def _open_list(interaction: discord.Interaction) -> bool:
+    if not await _check_manager(interaction):
+        return False
+    guild = interaction.guild
+    assert guild is not None
+    store = _store(interaction.client)
+    await interaction.response.send_message(
+        view=_list_view(guild, store, _visible_councils(interaction.user, store)),
+        ephemeral=True,
+        allowed_mentions=discord.AllowedMentions.none(),
     )
     return True
 
@@ -2036,14 +2304,19 @@ class CouncilConfigView(discord.ui.LayoutView):
         fixed = _fixed_channel(guild, store)
         category = _category(guild, store)
         log_channel = _log_channel(guild, store)
-        current = _council_channel(guild, store.get_active(guild.id))
+        open_channels = [
+            channel.mention
+            for council in store.list_councils(guild.id)
+            if (channel := _council_channel(guild, council)) is not None
+        ]
 
         box = _box()
         box.add_item(
             _text(
                 "## ⚙️ Consejo · configuración\n"
                 "-# El canal existe siempre, pero entre consejos está vacío y solo lo ven los "
-                "admins. Al finalizar, el acta va al canal de actas."
+                "admins. Si ya está ocupado, los demás consejos abren canales temporales numerados. "
+                "Al finalizar, el acta va al canal de actas."
             )
         )
         box.add_item(_sep())
@@ -2115,8 +2388,9 @@ class CouncilConfigView(discord.ui.LayoutView):
 
         box.add_item(_sep())
         status = (
-            f"📌 Consejo abierto en {current.mention}"
-            if current is not None
+            f"📌 {_plural(len(open_channels), 'consejo abierto', 'consejos abiertos')}: "
+            + ", ".join(open_channels)
+            if open_channels
             else "💤 Sin consejo abierto"
         )
         box.add_item(_text("\n".join([status] + _config_problems(guild, store))))
@@ -2155,9 +2429,9 @@ class CouncilConfigView(discord.ui.LayoutView):
         await self.refresh(interaction)
 
     async def _on_channel(self, interaction: discord.Interaction) -> None:
-        if self.store.get_active(self.guild.id) is not None:
+        if self.store.list_councils(self.guild.id):
             await interaction.response.send_message(
-                "❌ No se puede cambiar el canal con un consejo abierto.", ephemeral=True
+                "❌ No se puede cambiar el canal con consejos abiertos.", ephemeral=True
             )
             return
         await interaction.response.defer()
@@ -2230,7 +2504,8 @@ HELP = register_help(
         summary="Canal oculto con votaciones anónimas y actas",
         description=(
             f"Canal oculto ({CHANNEL_NAME}) para que el consejo decida en privado. Existe siempre, pero "
-            "entre consejos está vacío y solo lo ven los admins."
+            "entre consejos está vacío y solo lo ven los admins. Puede haber varios a la vez: los demás abren "
+            "un canal temporal igual pero numerado (II, III…), que se borra al finalizar."
         ),
         staff=True,
         sections=(
@@ -2255,13 +2530,15 @@ HELP = register_help(
                     HelpEntry(
                         ".noah council finish",
                         "Cierra los polls, envía el acta (con la conversación en un .txt), borra los mensajes y "
-                        "vuelve a ocultar el canal.",
+                        "vuelve a ocultar el canal (si es uno temporal, lo borra).",
                     ),
+                    HelpEntry(".noah council list", "Consejos abiertos ahora mismo (solo lo ves tú)."),
                     HelpEntry(".noah council config", "Rol del consejo, canal del consejo y canal de actas."),
                 ),
             ),
         ),
-        note="El mensaje fijado del canal trae botones para lo mismo.",
+        note="Los comandos actúan sobre el consejo del canal donde los escribes; fuera de uno, si hay varios, "
+        "eliges cuál. El mensaje fijado del canal trae botones para lo mismo.",
     )
 )
 
@@ -2284,25 +2561,24 @@ def register_council_commands(bot: commands.Bot, noah_group: commands.Group) -> 
         store = _store(bot)
         for guild_id in store.guild_ids():
             guild = bot.get_guild(guild_id)
-            active = store.get_active(guild_id)
-            if guild is None or active is None:
+            if guild is None:
                 continue
-            if _council_channel(guild, active) is None:
-                await _handle_lost_channel(guild, store)
-            else:
-                # Pasa el mensaje fijado al estilo actual si viene de una versión anterior.
-                await _refresh_header(guild, store)
+            for council in store.list_councils(guild_id):
+                if _council_channel(guild, council) is None:
+                    await _handle_lost_channel(guild, store, council_key(council))
+                else:
+                    # Pasa el mensaje fijado al estilo actual si viene de una versión anterior.
+                    await _refresh_header(guild, store, council_key(council))
 
     @bot.listen("on_guild_channel_delete")
     async def _council_channel_deleted(channel: discord.abc.GuildChannel) -> None:
         store = _store(bot)
-        active = store.get_active(channel.guild.id)
-        if active is not None and active.get("channel_id") == channel.id:
-            await _handle_lost_channel(channel.guild, store)
+        if store.get_council(channel.guild.id, channel.id) is not None:
+            await _handle_lost_channel(channel.guild, store, channel.id)
         elif store.get_channel_id(channel.guild.id) == channel.id:
             store.set_channel(channel.guild.id, None)
 
-    async def _prepare(ctx: commands.Context, *, needs_active: bool = True) -> bool:
+    async def _prepare(ctx: commands.Context) -> bool:
         """Borra el comando (para no dejar rastro) y comprueba permisos."""
         _mark_transient(ctx.message.id)
         with suppress(discord.HTTPException):
@@ -2310,14 +2586,35 @@ def register_council_commands(bot: commands.Bot, noah_group: commands.Group) -> 
         if ctx.guild is None:
             await _notice(ctx, "❌ Este comando solo funciona dentro de un servidor.")
             return False
-        store = _store(ctx.bot)
-        if not _can_manage(ctx.author, store):
+        if not _can_manage(ctx.author, _store(ctx.bot).get_council(ctx.guild.id, ctx.channel.id)):
             await _notice(ctx, DENIED)
             return False
-        if needs_active and store.get_active(ctx.guild.id) is None:
-            await _notice(ctx, "❌ No hay ningún consejo abierto. Ábrelo con `.noah council init`.")
-            return False
         return True
+
+    def _targets(ctx: commands.Context) -> list[int]:
+        """El consejo de este canal o, si no es de ninguno, todos los que puede gestionar."""
+        store = _store(ctx.bot)
+        if store.get_council(ctx.guild.id, ctx.channel.id) is not None:
+            return [ctx.channel.id]
+        return [council_key(council) for council in _visible_councils(ctx.author, store)]
+
+    async def _prompt_council(
+        ctx: commands.Context,
+        label: str,
+        emoji: str,
+        opener: Callable[[discord.Interaction, int], Awaitable[bool]],
+        targets: list[int],
+    ) -> None:
+        if not targets:
+            await _notice(ctx, "❌ No hay ningún consejo abierto. Ábrelo con `.noah council init`.")
+        elif len(targets) > 1:
+            await _send_prompt(ctx, label, emoji, _pick_opener(opener))
+        else:
+
+            async def _open(interaction: discord.Interaction) -> bool:
+                return await opener(interaction, targets[0])
+
+            await _send_prompt(ctx, label, emoji, _open)
 
     @noah_group.group(name="council", invoke_without_command=True)
     async def council(ctx: commands.Context) -> None:
@@ -2340,46 +2637,39 @@ def register_council_commands(bot: commands.Bot, noah_group: commands.Group) -> 
 
     @council.command(name="init")
     async def council_init(ctx: commands.Context) -> None:
-        if not await _prepare(ctx, needs_active=False):
+        if not await _prepare(ctx):
             return
-        store = _store(ctx.bot)
-        if store.get_active(ctx.guild.id) is not None:
-            await _notice(
-                ctx, "❌ Ya hay un consejo abierto. Finalízalo con `.noah council finish`."
-            )
-            return
-        if _council_role(ctx.guild, store) is None:
+        if _council_role(ctx.guild, _store(ctx.bot)) is None:
             await _notice(ctx, "❌ Falta elegir el rol del consejo. Usa `.noah council config`.")
             return
         await _send_prompt(ctx, "Abrir consola", "📌", _open_console)
 
+    @council.command(name="list")
+    async def council_list(ctx: commands.Context) -> None:
+        if await _prepare(ctx):
+            await _send_prompt(ctx, "Ver consejos", "📋", _open_list)
+
     @council.command(name="poll")
     async def council_poll(ctx: commands.Context) -> None:
-        if not await _prepare(ctx):
-            return
-
-        async def _open_poll(interaction: discord.Interaction) -> bool:
-            if not await _check_manager(interaction):
-                return False
-            await interaction.response.send_modal(PollModal())
-            return True
-
-        await _send_prompt(ctx, "Crear poll", "📊", _open_poll)
+        if await _prepare(ctx):
+            await _prompt_council(ctx, "Crear poll", "📊", _open_poll, _targets(ctx))
 
     @council.command(name="meet")
     async def council_meet(ctx: commands.Context) -> None:
         if not await _prepare(ctx):
             return
-        await _notice(ctx, await _meet(ctx.guild, _store(ctx.bot), ctx.author))
+        targets = _targets(ctx)
+        if len(targets) == 1:
+            await _notice(ctx, await _meet(ctx.guild, _store(ctx.bot), targets[0], ctx.author))
+        else:
+            await _prompt_council(ctx, "Reunir consejo", "📣", _open_meet, targets)
 
     @council.command(name="exclude")
     async def council_exclude(ctx: commands.Context) -> None:
-        if not await _prepare(ctx):
-            return
-        await _send_prompt(ctx, "Exclusiones", "🚫", _open_exclusions)
+        if await _prepare(ctx):
+            await _prompt_council(ctx, "Exclusiones", "🚫", _open_exclusions, _targets(ctx))
 
     @council.command(name="finish")
     async def council_finish(ctx: commands.Context) -> None:
-        if not await _prepare(ctx):
-            return
-        await _send_prompt(ctx, "Finalizar", "🏁", _open_finish)
+        if await _prepare(ctx):
+            await _prompt_council(ctx, "Finalizar", "🏁", _open_finish, _targets(ctx))

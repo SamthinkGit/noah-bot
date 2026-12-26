@@ -1,14 +1,16 @@
 """Consejo temporal: datos y utilidades (sin nada de Discord).
 
 Cada servidor tiene una configuración (rol del consejo, canal fijo del consejo,
-categoría donde se crea si no existe y canal de actas) y, como mucho, un consejo
-activo con los excluidos y sus polls. Los votos se guardan con el id de quien vota para que los
+categoría donde se crea si no existe y canal de actas) y los consejos abiertos, cada
+uno con sus excluidos y sus polls. Un consejo se identifica por el id de su canal: el
+primero usa el canal fijo y los demás, canales temporales numerados. Los votos se guardan con el id de quien vota para que los
 admins puedan ver quién votó qué; al finalizar el consejo se borra todo.
 """
 
 import json
 import re
 import secrets
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -100,8 +102,63 @@ def winners(poll: dict[str, Any]) -> list[int]:
     return [index for index, count in enumerate(counts) if count == best]
 
 
+def roman(number: int) -> str:
+    result = ""
+    for value, symbol in ((10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")):
+        while number >= value:
+            result += symbol
+            number -= value
+    return result
+
+
+# Letras con estilo de Unicode (𝐂, 𝑪, 𝗖…): alfabetos seguidos de 52 letras, A-Z y a-z.
+_STYLED_FIRST = 0x1D400
+_STYLED_LAST = 0x1D6A3
+
+
+def _styled(text: str, alphabet: int) -> str:
+    start = _STYLED_FIRST + 52 * alphabet
+    return "".join(chr(start + ord(letter) - ord("A")) for letter in text)
+
+
+def numbered_name(base: str, number: int) -> str:
+    """El mismo nombre de canal con el número en romanos y su mismo tipo de letra.
+
+    Discord pasa a minúsculas las letras normales de los canales de texto, así que si el
+    nombre no usa letras con estilo el número va en negrita para que siga en mayúsculas.
+    """
+    if number <= 1:
+        return base
+    numeral = roman(number)
+    suffix = _styled(numeral, 0)
+    for letter in reversed(base):
+        if _STYLED_FIRST <= ord(letter) <= _STYLED_LAST:
+            candidate = _styled(numeral, (ord(letter) - _STYLED_FIRST) // 52)
+            # A algunos alfabetos les faltan letras en ese rango.
+            if all(unicodedata.category(char) != "Cn" for char in candidate):
+                suffix = candidate
+            break
+    return f"{base[: 99 - len(suffix)]}-{suffix}"
+
+
+def excluded_ids(council: dict[str, Any]) -> set[int]:
+    ids = (_as_int(user_id) for user_id in council.get("excluded") or [])
+    return {user_id for user_id in ids if user_id is not None}
+
+
+def council_key(council: dict[str, Any]) -> int:
+    """El id de un consejo es el de su canal."""
+    return _as_int(council.get("channel_id")) or 0
+
+
+def council_label(council: dict[str, Any]) -> str:
+    """«Consejo», «Consejo II», «Consejo III»…"""
+    number = _as_int(council.get("number")) or 1
+    return "Consejo" if number <= 1 else f"Consejo {roman(number)}"
+
+
 class CouncilStore:
-    """Consejo por servidor: configuración y el consejo activo con sus polls."""
+    """Consejo por servidor: configuración y los consejos abiertos con sus polls."""
 
     def __init__(self, json_path: str = "council.json") -> None:
         self.json_path = Path(json_path)
@@ -119,11 +176,17 @@ class CouncilStore:
         guilds = payload.get("guilds") if isinstance(payload, dict) else None
         if not isinstance(guilds, dict):
             return {}
-        return {
+        result = {
             str(guild_key): guild_data
             for guild_key, guild_data in guilds.items()
             if isinstance(guild_data, dict)
         }
+        for guild_data in result.values():
+            # Antes solo podía haber un consejo, guardado en «active».
+            active = guild_data.pop("active", None)
+            if isinstance(active, dict):
+                guild_data.setdefault("councils", {})[str(council_key(active))] = active
+        return result
 
     def _save(self) -> None:
         with self.json_path.open("w", encoding="utf-8") as file:
@@ -185,12 +248,34 @@ class CouncilStore:
     def set_log_channel(self, guild_id: int, channel_id: int | None) -> None:
         self._set_int(guild_id, "log_channel_id", channel_id)
 
-    # -- Consejo activo -----------------------------------------------------
+    # -- Consejos abiertos --------------------------------------------------
 
-    def get_active(self, guild_id: int) -> dict[str, Any] | None:
+    def _councils(self, guild_id: int) -> dict[str, dict[str, Any]]:
         guild_data = self._guilds.get(str(guild_id))
-        active = guild_data.get("active") if isinstance(guild_data, dict) else None
-        return active if isinstance(active, dict) else None
+        councils = guild_data.get("councils") if isinstance(guild_data, dict) else None
+        return councils if isinstance(councils, dict) else {}
+
+    def list_councils(self, guild_id: int) -> list[dict[str, Any]]:
+        councils = [item for item in self._councils(guild_id).values() if isinstance(item, dict)]
+        return sorted(councils, key=lambda item: _as_int(item.get("number")) or 1)
+
+    def get_council(self, guild_id: int, channel_id: int | None) -> dict[str, Any] | None:
+        council = self._councils(guild_id).get(str(channel_id))
+        return council if isinstance(council, dict) else None
+
+    def council_of_poll(self, guild_id: int, poll_id: str) -> dict[str, Any] | None:
+        for council in self.list_councils(guild_id):
+            if poll_id in self._polls(council):
+                return council
+        return None
+
+    def next_extra_number(self, guild_id: int) -> int:
+        """Primer número libre a partir del II (el I es siempre el del canal fijo)."""
+        used = {_as_int(item.get("number")) for item in self.list_councils(guild_id)}
+        number = 2
+        while number in used:
+            number += 1
+        return number
 
     def start(
         self,
@@ -201,9 +286,13 @@ class CouncilStore:
         description: str,
         opened_by: int,
         excluded: list[int],
+        number: int = 1,
+        temporary: bool = False,
     ) -> dict[str, Any]:
-        active = {
+        council = {
             "channel_id": int(channel_id),
+            "number": int(number),
+            "temporary": bool(temporary),
             "header_message_id": None,
             "topic": topic,
             "description": description,
@@ -213,45 +302,33 @@ class CouncilStore:
             "excluded": sorted({int(user_id) for user_id in excluded}),
             "polls": {},
         }
-        self._guild_data(guild_id)["active"] = active
+        self._guild_data(guild_id).setdefault("councils", {})[str(int(channel_id))] = council
         self._save()
-        return active
+        return council
 
-    def set_header(self, guild_id: int, message_id: int | None) -> None:
-        active = self.get_active(guild_id)
-        if active is not None:
-            active["header_message_id"] = message_id
+    def set_header(self, guild_id: int, channel_id: int, message_id: int | None) -> None:
+        council = self.get_council(guild_id, channel_id)
+        if council is not None:
+            council["header_message_id"] = message_id
             self._save()
 
-    def mark_met(self, guild_id: int) -> None:
-        active = self.get_active(guild_id)
-        if active is not None and not active.get("met_at"):
-            active["met_at"] = _now_iso()
+    def mark_met(self, guild_id: int, channel_id: int) -> None:
+        council = self.get_council(guild_id, channel_id)
+        if council is not None and not council.get("met_at"):
+            council["met_at"] = _now_iso()
             self._save()
 
-    def excluded_ids(self, guild_id: int) -> set[int]:
-        active = self.get_active(guild_id)
-        if active is None:
-            return set()
-        result: set[int] = set()
-        for user_id in active.get("excluded") or []:
-            try:
-                result.add(int(user_id))
-            except (TypeError, ValueError):
-                continue
-        return result
-
-    def set_excluded(self, guild_id: int, user_ids: set[int]) -> list[str]:
+    def set_excluded(self, guild_id: int, channel_id: int, user_ids: set[int]) -> list[str]:
         """Guarda los excluidos y quita sus votos de los polls abiertos.
 
         Devuelve los ids de los polls en los que se ha quitado algún voto.
         """
-        active = self.get_active(guild_id)
-        if active is None:
+        council = self.get_council(guild_id, channel_id)
+        if council is None:
             return []
-        active["excluded"] = sorted(int(user_id) for user_id in user_ids)
+        council["excluded"] = sorted(int(user_id) for user_id in user_ids)
         touched: list[str] = []
-        for poll_id, poll in self._polls(active).items():
+        for poll_id, poll in self._polls(council).items():
             if poll.get("closed"):
                 continue
             votes = poll.get("votes")
@@ -265,53 +342,48 @@ class CouncilStore:
         self._save()
         return touched
 
-    def end(self, guild_id: int) -> dict[str, Any] | None:
-        guild_data = self._guilds.get(str(guild_id))
-        if not isinstance(guild_data, dict):
-            return None
-        active = guild_data.pop("active", None)
+    def end(self, guild_id: int, channel_id: int) -> dict[str, Any] | None:
+        council = self._councils(guild_id).pop(str(channel_id), None)
         self._save()
-        return active if isinstance(active, dict) else None
+        return council if isinstance(council, dict) else None
 
     # -- Polls --------------------------------------------------------------
 
     @staticmethod
-    def _polls(active: dict[str, Any]) -> dict[str, dict[str, Any]]:
-        polls = active.get("polls")
+    def _polls(council: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        polls = council.get("polls")
         if not isinstance(polls, dict):
             polls = {}
-            active["polls"] = polls
+            council["polls"] = polls
         return polls
 
-    def list_polls(self, guild_id: int) -> list[dict[str, Any]]:
-        active = self.get_active(guild_id)
-        if active is None:
-            return []
-        polls = [poll for poll in self._polls(active).values() if isinstance(poll, dict)]
+    def list_polls(self, council: dict[str, Any]) -> list[dict[str, Any]]:
+        polls = [poll for poll in self._polls(council).values() if isinstance(poll, dict)]
         return sorted(polls, key=lambda poll: poll.get("created_at") or "")
 
     def get_poll(self, guild_id: int, poll_id: str) -> dict[str, Any] | None:
-        active = self.get_active(guild_id)
-        if active is None:
+        council = self.council_of_poll(guild_id, poll_id)
+        if council is None:
             return None
-        poll = self._polls(active).get(poll_id)
+        poll = self._polls(council).get(poll_id)
         return poll if isinstance(poll, dict) else None
 
     def add_poll(
         self,
         guild_id: int,
+        channel_id: int,
         *,
         question: str,
         options: list[str],
         live: bool,
         created_by: int,
     ) -> dict[str, Any] | None:
-        active = self.get_active(guild_id)
-        if active is None:
+        council = self.get_council(guild_id, channel_id)
+        if council is None:
             return None
-        polls = self._polls(active)
+        polls = self._polls(council)
         poll_id = secrets.token_hex(4)
-        while poll_id in polls:
+        while self.council_of_poll(guild_id, poll_id) is not None:
             poll_id = secrets.token_hex(4)
         poll = {
             "id": poll_id,
@@ -336,8 +408,8 @@ class CouncilStore:
             self._save()
 
     def remove_poll(self, guild_id: int, poll_id: str) -> None:
-        active = self.get_active(guild_id)
-        if active is not None and self._polls(active).pop(poll_id, None) is not None:
+        council = self.council_of_poll(guild_id, poll_id)
+        if council is not None and self._polls(council).pop(poll_id, None) is not None:
             self._save()
 
     def set_poll_live(self, guild_id: int, poll_id: str, live: bool) -> None:
@@ -382,9 +454,9 @@ class CouncilStore:
         self._save()
         return True
 
-    def close_all_polls(self, guild_id: int) -> list[dict[str, Any]]:
+    def close_all_polls(self, council: dict[str, Any]) -> list[dict[str, Any]]:
         closed: list[dict[str, Any]] = []
-        for poll in self.list_polls(guild_id):
+        for poll in self.list_polls(council):
             if not poll.get("closed"):
                 poll["closed"] = True
                 poll["closed_at"] = _now_iso()
