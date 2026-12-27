@@ -20,9 +20,9 @@ import time
 from typing import Any
 
 import discord
-from discord import app_commands
 from discord.ext import commands
 
+from noah_bot.modules.app_menus import add_menu
 from noah_bot.modules.bot_context import get_bot_context
 from noah_bot.modules.help_ui import (
     HelpEntry,
@@ -772,8 +772,6 @@ def _register_context_menus(bot: commands.Bot) -> None:
         return
     bot._noah_modlog_menus = True
 
-    admin_only = discord.Permissions(administrator=True)
-
     async def flag_message(interaction: discord.Interaction, message: discord.Message) -> None:
         await _open_message_case(bot, interaction, KIND_FLAG, message)
 
@@ -804,30 +802,14 @@ def _register_context_menus(bot: commands.Bot) -> None:
         await interaction.response.send_modal(NoteModal(bot, user))
 
     menus = (
-        ("Marcar mensaje", flag_message),
-        ("Eliminar y marcar", delete_message),
-        ("Guardar evidencia", save_evidence),
-        ("Ver expediente", view_record),
-        ("Añadir nota", add_note),
+        ("Marcar mensaje", "mod.flag", flag_message),
+        ("Eliminar y marcar", "mod.delete", delete_message),
+        ("Guardar evidencia", "mod.evidence", save_evidence),
+        ("Ver expediente", "mod.view", view_record),
+        ("Añadir nota", "mod.note", add_note),
     )
-    for name, callback in menus:
-        menu = app_commands.ContextMenu(name=name, callback=callback)
-        menu.default_permissions = admin_only
-        menu.guild_only = True
-        menu.allowed_contexts = app_commands.AppCommandContext(guild=True, dm_channel=False, private_channel=False)
-        bot.tree.add_command(menu)
-
-    @bot.listen("on_ready")
-    async def _sync_app_commands() -> None:
-        if getattr(bot, "_noah_tree_synced", False):
-            return
-        bot._noah_tree_synced = True
-        try:
-            synced = await bot.tree.sync()
-            print(f"[modlog] {len(synced)} comandos de aplicación sincronizados")
-        except discord.HTTPException as exc:
-            bot._noah_tree_synced = False
-            print(f"[modlog] No se pudieron sincronizar los comandos de aplicación: {exc}")
+    for name, key, callback in menus:
+        add_menu(bot, name, key, callback)
 
 
 def _parse_case_id(raw: str) -> int | None:

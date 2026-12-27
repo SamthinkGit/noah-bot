@@ -116,7 +116,7 @@ de `voice_stats.json` y no afecta a los niveles).
 
 ## 🛡️ Moderación
 
-Comandos de **clic derecho → Aplicaciones**, solo para administradores (Discord los oculta al resto):
+Comandos de **clic derecho → Aplicaciones**, para administradores y para el staff que tenga permiso en `.noah staff`:
 
 - En un mensaje: **Marcar mensaje** (infracción, se queda), **Eliminar y marcar** (guarda copia y
   lo borra) y **Guardar evidencia** (sin contar como infracción). Abren un formulario con motivo
@@ -161,8 +161,9 @@ los RRPP siguen valiendo (en Guard, un admin tiene que estar autorizado por usua
 `.noah shell` y `.noah confess who` son del dueño de Noah, no del servidor: solo él los ve en
 el panel. `.noah autogami vault` es siempre solo suyo, y Spotify va con su contraseña.
 
-Discord solo enseña las opciones de clic derecho a los admins. Para que el staff las vea:
-Ajustes del servidor → Integraciones → Noah, y añade el rol en cada una.
+Las opciones de clic derecho que le actives al staff le salen solas. Discord solo deja mostrarlas
+por permiso, así que Noah busca uno que tenga todo el staff y no @everyone; si no hay ninguno, las
+ve todo el mundo, pero solo le funcionan al staff.
 
 **Para programar**: un comando restringido nuevo se declara en `PERMISSIONS`
 (`modules/staff.py`) y se comprueba con `can(user, "modulo.permiso")`; sale solo en el panel.

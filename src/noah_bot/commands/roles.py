@@ -17,9 +17,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import discord
-from discord import app_commands
 from discord.ext import commands
 
+from noah_bot.modules.app_menus import add_menu
 from noah_bot.modules.help_ui import (
     HelpEntry,
     HelpModule,
@@ -644,12 +644,7 @@ async def _open_reaction_panel(interaction: discord.Interaction, message: discor
 
 
 def register_roles_commands(bot: commands.Bot, noah_group: commands.Group) -> None:
-    # La sincronización con Discord la hace modlog en on_ready para todo el árbol.
-    menu = app_commands.ContextMenu(name=MENU_NAME, callback=_open_reaction_panel)
-    menu.default_permissions = discord.Permissions(manage_roles=True)
-    menu.guild_only = True
-    menu.allowed_contexts = app_commands.AppCommandContext(guild=True, dm_channel=False, private_channel=False)
-    bot.tree.add_command(menu)
+    add_menu(bot, MENU_NAME, "roles.manage", _open_reaction_panel)
 
     @noah_group.command(name="roles")
     async def roles(ctx: commands.Context, *, name: str = "") -> None:

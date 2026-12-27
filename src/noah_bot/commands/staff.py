@@ -11,6 +11,7 @@ import discord
 from discord.ext import commands
 
 from noah_bot.commands.confess import refresh_panel_text
+from noah_bot.modules import app_menus
 from noah_bot.modules import staff as st
 from noah_bot.modules.help_ui import (
     NOAH_COLOR,
@@ -194,10 +195,12 @@ class StaffPanel(discord.ui.LayoutView):
         box.add_item(self._permission_select(OWNER, permissions))
         notes = []
         if any(permission.context_menu for permission in permissions):
-            notes.append(
-                "Las opciones de clic derecho → Aplicaciones, Discord solo se las enseña a los admins. Para que el staff "
-                "las vea: Ajustes del servidor → Integraciones → Noah, y añade el rol en cada una."
-            )
+            notes.append("Los admins ven siempre las opciones de clic derecho → Aplicaciones; el staff, las que le actives.")
+            if any(p.context_menu and app_menus.required_permission(self.guild, p.key) is None for p in permissions):
+                notes.append(
+                    "Ahora mismo esas las ve todo el mundo, aunque solo le funcionan al staff: tu staff no tiene ningún "
+                    "permiso de Discord que lo distinga. Dale uno a sus roles (p. ej. *Gestionar apodos*) y se ocultarán al resto."
+                )
         if module == "council":
             notes.append("El staff que no sea admin solo ve el canal del consejo si tiene el rol del consejo.")
         if module == "confess" and any(permission.bot_owner for permission in permissions):
@@ -270,6 +273,7 @@ class StaffPanel(discord.ui.LayoutView):
                 store.set_allowed(self.guild.id, tier, changes)
             log.info("Permisos en %s: %s cambia %s a %s", self.guild.id, interaction.user.id, tier, changes)
             await self.refresh(interaction, "✅ Guardado.")
+            await app_menus.sync_guild(interaction.client, self.guild)
             if "confess.who" in changes:
                 await refresh_panel_text(interaction.client, self.guild.id)
 
@@ -295,6 +299,7 @@ class StaffPanel(discord.ui.LayoutView):
         if any(person.bot for person in people):
             notice += "\n⚠️ Los bots no pueden ser staff: no los he guardado."
         await self.refresh(interaction, notice)
+        await app_menus.sync_guild(interaction.client, self.guild)
 
     async def _on_ask_clear(self, interaction: discord.Interaction) -> None:
         await self.refresh(interaction, confirm_clear=True)
@@ -304,6 +309,7 @@ class StaffPanel(discord.ui.LayoutView):
         st.get_store().set_owner_only(self.guild.id, dict.fromkeys(keys, True))
         log.info("Permisos en %s: %s se los quita todos a admins y staff", self.guild.id, interaction.user.id)
         await self.refresh(interaction, "✅ Permisos quitados: ahora todo es solo del dueño.")
+        await app_menus.sync_guild(interaction.client, self.guild)
         if "confess.who" in keys:
             await refresh_panel_text(interaction.client, self.guild.id)
 
@@ -337,6 +343,8 @@ class StaffPanel(discord.ui.LayoutView):
 
 
 def register_staff_commands(bot: commands.Bot, noah_group: commands.Group) -> None:
+    app_menus.install(bot)
+
     @bot.listen("on_ready")
     async def _staff_ready() -> None:
         await st.load_owners(bot)
