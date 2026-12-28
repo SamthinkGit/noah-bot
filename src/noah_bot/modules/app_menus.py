@@ -45,18 +45,24 @@ def required_permission(guild: discord.Guild, key: str) -> int | None:
     """Permiso de Discord que hace falta para ver la opción; None si la ve todo el mundo."""
     base = discord.Permissions(**{st.PERMISSIONS[key].admin_perms[-1]: True}).value
     store = st.get_store()
-    if not store.allowed(guild.id, st.STAFF, key):
-        return base
-
     everyone = guild.default_role.permissions
-    groups = [role.permissions for role_id in store.roles(guild.id) if (role := guild.get_role(role_id)) is not None]
-    groups += [
-        member.guild_permissions
-        for user_id in store.users(guild.id)
-        if (member := guild.get_member(user_id)) is not None
-    ]
+    role_ids: set[int] = set()
+    groups: list[discord.Permissions] = []
+    if store.allowed(guild.id, st.STAFF, key):
+        role_ids.update(store.roles(guild.id))
+        groups += [
+            member.guild_permissions
+            for user_id in store.users(guild.id)
+            if (member := guild.get_member(user_id)) is not None
+        ]
+    delegates = set(store.delegations(guild.id)) if key == "roles.manage" else set()
+    role_ids |= delegates
+    groups += [role.permissions for role_id in role_ids if (role := guild.get_role(role_id)) is not None]
     if not groups:
         return base
+    if delegates and store.allowed(guild.id, st.ADMIN, key):
+        # Quien ya la veía por el permiso normal no debe perderla al delegar en otro rol.
+        groups += [role.permissions for role in guild.roles if role.permissions.value & base]
     shared = discord.Permissions.all().value & ~everyone.value
     for permissions in groups:
         if not permissions.administrator:  # un admin lo ve siempre
@@ -69,7 +75,9 @@ def required_permission(guild: discord.Guild, key: str) -> int | None:
     names = [name for name, _ in discord.Permissions.all() if getattr(discord.Permissions(shared), name)]
     names.sort(key=lambda name: _PREFERRED.index(name) if name in _PREFERRED else len(_PREFERRED))
     outsiders = [
-        member.guild_permissions for member in guild.members if not member.bot and not st.is_listed_staff(member)
+        member.guild_permissions
+        for member in guild.members
+        if not member.bot and not st.is_listed_staff(member) and not any(member.get_role(rid) for rid in delegates)
     ]
     best = min(names, key=lambda name: sum(getattr(permissions, name) for permissions in outsiders))
     return discord.Permissions(**{best: True}).value
@@ -114,6 +122,11 @@ async def sync_all(bot: commands.Bot) -> None:
         log.warning("No se han podido retirar las opciones globales antiguas: %s", error)
 
 
+def _watched_roles(guild_id: int) -> set[int]:
+    store = st.get_store()
+    return {*store.roles(guild_id), *store.delegations(guild_id)}
+
+
 def install(bot: commands.Bot) -> None:
     @bot.listen("on_ready")
     async def _menus_ready() -> None:
@@ -125,13 +138,13 @@ def install(bot: commands.Bot) -> None:
 
     @bot.listen("on_guild_role_update")
     async def _menus_role_update(before: discord.Role, after: discord.Role) -> None:
-        watched = after.is_default() or after.id in st.get_store().roles(after.guild.id)
+        watched = after.is_default() or after.id in _watched_roles(after.guild.id)
         if watched and before.permissions != after.permissions:
             await sync_guild(bot, after.guild)
 
     @bot.listen("on_guild_role_delete")
     async def _menus_role_delete(role: discord.Role) -> None:
-        if role.id in st.get_store().roles(role.guild.id):
+        if role.id in _watched_roles(role.guild.id):
             await sync_guild(bot, role.guild)
 
     @bot.listen("on_member_update")

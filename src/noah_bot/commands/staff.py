@@ -26,6 +26,7 @@ log = logging.getLogger(__name__)
 
 PANEL_TIMEOUT = 900
 MAX_STAFF = 25  # límite de un menú de Discord
+MAX_DELEGATED = 25  # ídem
 NO_MENTIONS = discord.AllowedMentions.none()
 OWNER = "owner"  # tercer menú: lo que no tienen ni el staff ni los admins
 
@@ -44,7 +45,9 @@ HELP = register_help(
                 text=(
                     "Todo empieza siendo solo del dueño. Los **admins** tienen siempre lo mismo que el **staff**, "
                     "más los extras que les des. "
-                    "En cada módulo marcas lo que puede usar cada uno; se guarda al momento."
+                    "En cada módulo marcas lo que puede usar cada uno; se guarda al momento.\n"
+                    "En **Roles** también puedes dejar que un rol (p. ej. RRPP) ajuste solo unos roles concretos "
+                    "(p. ej. Lista), siempre por debajo del suyo."
                 ),
             ),
         ),
@@ -72,6 +75,7 @@ class StaffPanel(discord.ui.LayoutView):
         }
         self.modules = {module: permissions for module, permissions in shown.items() if permissions}
         self.module: str | None = None
+        self.manager_id: int | None = None  # módulo Roles: a quién se le están eligiendo roles
         self.notice = ""
         self.confirm_clear = False
         self.message: discord.Message | None = None
@@ -139,6 +143,7 @@ class StaffPanel(discord.ui.LayoutView):
             box.add_item(
                 discord.ui.TextDisplay(
                     "**¿Quitar todos los permisos a los admins y al staff?**\n"
+                    "-# También a los roles que pueden ajustar otros roles.\n"
                     "-# Todo quedará solo para el dueño. La lista de staff no cambia. No se puede deshacer."
                 )
             )
@@ -148,7 +153,7 @@ class StaffPanel(discord.ui.LayoutView):
             cancel.callback = self._on_back
             box.add_item(_row(confirm, cancel))
         else:
-            granted = any(
+            granted = bool(store.delegations(self.guild.id)) or any(
                 not store.owner_only(self.guild.id, permission.key)
                 for permissions in self.modules.values()
                 for permission in permissions
@@ -193,13 +198,15 @@ class StaffPanel(discord.ui.LayoutView):
                 box.add_item(self._permission_select(tier, choices))
         box.add_item(discord.ui.TextDisplay("**👑 Solo el dueño**\n-# Lo que quites de aquí pasa a los admins."))
         box.add_item(self._permission_select(OWNER, permissions))
+        if module == "roles":
+            self._render_delegations(box)
         notes = []
         if any(permission.context_menu for permission in permissions):
-            notes.append("Los admins ven siempre las opciones de clic derecho → Aplicaciones; el staff, las que le actives.")
+            notes.append("Los admins ven siempre las opciones de clic derecho → Aplicaciones; el resto, las que le actives.")
             if any(p.context_menu and app_menus.required_permission(self.guild, p.key) is None for p in permissions):
                 notes.append(
-                    "Ahora mismo esas las ve todo el mundo, aunque solo le funcionan al staff: tu staff no tiene ningún "
-                    "permiso de Discord que lo distinga. Dale uno a sus roles (p. ej. *Gestionar apodos*) y se ocultarán al resto."
+                    "Ahora mismo alguna la ve todo el mundo, aunque solo le funciona a quien se la has dado: esa gente no tiene "
+                    "ningún permiso de Discord en común que la distinga. Dale uno a sus roles (p. ej. *Gestionar apodos*) y se ocultarán al resto."
                 )
         if module == "council":
             notes.append("El staff que no sea admin solo ve el canal del consejo si tiene el rol del consejo.")
@@ -223,6 +230,66 @@ class StaffPanel(discord.ui.LayoutView):
         back.callback = self._on_back
         box.add_item(_row(back))
 
+    def _render_delegations(self, box: discord.ui.Container) -> None:
+        """Roles que pueden usar `.noah roles` solo para algunos roles."""
+        delegations = {
+            manager: [target for target_id in targets if (target := self.guild.get_role(target_id)) is not None]
+            for manager_id, targets in st.get_store().delegations(self.guild.id).items()
+            if (manager := self.guild.get_role(manager_id)) is not None
+        }
+        lines: list[str] = []
+        for manager, targets in sorted(delegations.items(), reverse=True):
+            shown = [
+                target.mention if target < manager else f"{target.mention} (⚠️ no está por debajo: no cuenta)"
+                for target in targets[:10]
+            ]
+            if len(targets) > 10:
+                shown.append(f"y {len(targets) - 10} más")
+            if shown:
+                lines.append(f"{manager.mention} → {', '.join(shown)}")
+        # Un mensaje admite 4000 caracteres en total.
+        kept: list[str] = []
+        for line in lines:
+            if sum(map(len, kept)) + len(line) > 2000:
+                kept.append(f"… y {len(lines) - len(kept)} más")
+                break
+            kept.append(line)
+        box.add_item(discord.ui.Separator())
+        box.add_item(
+            discord.ui.TextDisplay(
+                "**Roles que solo pueden ajustar algunos roles**\n"
+                + ("\n".join(kept) or "Ninguno todavía.")
+                + "\n-# Elige un rol y después los que puede dar y quitar. Solo valen los que estén por debajo del suyo."
+            )
+        )
+        manager = self.guild.get_role(self.manager_id) if self.manager_id is not None else None
+        manager_select = discord.ui.RoleSelect(
+            placeholder="Rol que podrá ajustar otros (p. ej. RRPP)",
+            default_values=[manager] if manager is not None else [],
+        )
+
+        async def on_manager(interaction: discord.Interaction) -> None:
+            role = manager_select.values[0]
+            self.manager_id = None if role.is_default() else role.id
+            await self.refresh(interaction, "⚠️ @everyone no puede ajustar roles." if role.is_default() else "")
+
+        manager_select.callback = on_manager
+        box.add_item(_row(manager_select))
+        if manager is None:
+            return
+        target_select = discord.ui.RoleSelect(
+            placeholder=f"Roles que puede ajustar {manager.name}"[:150],
+            min_values=0,
+            max_values=MAX_DELEGATED,
+            default_values=delegations.get(manager, []),
+        )
+
+        async def on_targets(interaction: discord.Interaction) -> None:
+            await self._save_delegation(interaction, manager.id, target_select.values)
+
+        target_select.callback = on_targets
+        box.add_item(_row(target_select))
+
     def _module_select(self) -> discord.ui.ActionRow:
         select = discord.ui.Select(
             placeholder="Elige un módulo para ajustar sus comandos",
@@ -235,6 +302,7 @@ class StaffPanel(discord.ui.LayoutView):
 
         async def on_module(interaction: discord.Interaction) -> None:
             self.module = select.values[0]
+            self.manager_id = None
             await self.refresh(interaction)
 
         select.callback = on_module
@@ -301,12 +369,45 @@ class StaffPanel(discord.ui.LayoutView):
         await self.refresh(interaction, notice)
         await app_menus.sync_guild(interaction.client, self.guild)
 
+    async def _save_delegation(
+        self, interaction: discord.Interaction, manager_id: int, values: list[discord.Role]
+    ) -> None:
+        manager = self.guild.get_role(manager_id)
+        if manager is None:
+            self.manager_id = None
+            await self.refresh(interaction, "⚠️ Ese rol ya no existe.")
+            return
+        higher = [role for role in values if role >= manager]
+        unusable = [role for role in values if role < manager and (role.is_default() or role.managed)]
+        saved = [role for role in values if role not in higher and role not in unusable]
+        st.get_store().set_delegation(self.guild.id, manager.id, [role.id for role in saved])
+        log.info(
+            "Roles en %s: %s deja a %s ajustar %s",
+            self.guild.id, interaction.user.id, manager.id, [role.id for role in saved],
+        )
+        if saved:
+            notice = f"✅ {manager.mention} puede ajustar {len(saved)} rol(es) con `.noah roles`."
+        else:
+            notice = f"✅ {manager.mention} no tiene ningún rol que ajustar."
+        if higher:
+            names = ", ".join(role.mention for role in higher)
+            notice += f"\n⚠️ No guardado, no está por debajo de {manager.mention}: {names}"
+        if unusable:
+            names = ", ".join(role.mention for role in unusable)
+            notice += f"\n⚠️ No guardado, lo gestiona Discord o una integración: {names}"
+        if blocked := [role for role in saved if not role.is_assignable()]:
+            names = ", ".join(role.mention for role in blocked)
+            notice += f"\n⚠️ Noah no puede darlo: necesita *Gestionar roles* y tener su rol por encima: {names}"
+        await self.refresh(interaction, notice)
+        await app_menus.sync_guild(interaction.client, self.guild)
+
     async def _on_ask_clear(self, interaction: discord.Interaction) -> None:
         await self.refresh(interaction, confirm_clear=True)
 
     async def _on_clear(self, interaction: discord.Interaction) -> None:
         keys = [permission.key for permissions in self.modules.values() for permission in permissions]
         st.get_store().set_owner_only(self.guild.id, dict.fromkeys(keys, True))
+        st.get_store().clear_delegations(self.guild.id)
         log.info("Permisos en %s: %s se los quita todos a admins y staff", self.guild.id, interaction.user.id)
         await self.refresh(interaction, "✅ Permisos quitados: ahora todo es solo del dueño.")
         await app_menus.sync_guild(interaction.client, self.guild)
@@ -315,6 +416,7 @@ class StaffPanel(discord.ui.LayoutView):
 
     async def _on_back(self, interaction: discord.Interaction) -> None:
         self.module = None
+        self.manager_id = None
         await self.refresh(interaction)
 
     async def refresh(self, interaction: discord.Interaction, notice: str = "", *, confirm_clear: bool = False) -> None:

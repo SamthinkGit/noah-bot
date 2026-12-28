@@ -5,8 +5,9 @@
 - Clic derecho en un mensaje → Aplicaciones → **Reacciones a rol**: añade o quita un rol
   a todos los que hayan reaccionado a ese mensaje.
 
-Hace falta *Gestionar roles* o que te lo den en `.noah staff` y, como en Discord, nadie puede tocar
-roles que estén a la altura o por encima del suyo.
+Hace falta el permiso `roles` de `.noah staff`, o que ahí le hayan dado a uno de tus roles unos roles
+concretos (entonces solo se ven y se tocan esos). Como en Discord, nadie puede tocar roles que estén a
+la altura o por encima del suyo.
 """
 
 import asyncio
@@ -27,13 +28,14 @@ from noah_bot.modules.help_ui import (
     register_help,
     send_help,
 )
-from noah_bot.modules.staff import DENIED, can
+from noah_bot.modules.staff import DENIED, can, delegated_roles
 
 MENU_NAME = "Reacciones a rol"
 PANEL_COLOR = discord.Color.from_rgb(180, 108, 255)
 PANEL_TIMEOUT = 600
 MEMBERS_PER_PAGE = 30
 PROGRESS_SECONDS = 4
+MAX_OPTIONS = 25  # límite de un menú de Discord
 NO_MENTIONS = discord.AllowedMentions.none()
 
 HELP = register_help(
@@ -62,7 +64,10 @@ HELP = register_help(
                 ),
             ),
         ),
-        note="Hace falta Gestionar roles o permiso del dueño, y el rol debe estar por debajo del tuyo y del de Noah",
+        note=(
+            "El dueño decide en .noah staff quién puede usarlo y si es para todos los roles o solo para algunos. "
+            "El rol debe estar por debajo del tuyo y del de Noah"
+        ),
     )
 )
 
@@ -72,7 +77,12 @@ HELP = register_help(
 
 
 def _can_manage(user: discord.abc.User | None) -> bool:
-    return isinstance(user, discord.Member) and can(user, "roles.manage")
+    return isinstance(user, discord.Member) and (can(user, "roles.manage") or bool(delegated_roles(user)))
+
+
+def _limited_roles(user: discord.Member) -> list[discord.Role] | None:
+    """Los únicos roles que puede ajustar `user`; None si no está limitado a unos concretos."""
+    return None if can(user, "roles.manage") else delegated_roles(user)
 
 
 def role_problem(role: discord.Role, actor: discord.Member) -> str | None:
@@ -82,6 +92,9 @@ def role_problem(role: discord.Role, actor: discord.Member) -> str | None:
         return "@everyone lo tiene todo el mundo: no se puede cambiar."
     if role.managed:
         return "Ese rol lo gestiona una integración (bot, boosts…): no se puede cambiar a mano."
+    limited = _limited_roles(actor)
+    if limited is not None and role not in limited:
+        return "Ese rol no está entre los que puedes ajustar."
     if not guild.me.guild_permissions.manage_roles:
         return "Noah no tiene el permiso *Gestionar roles*."
     if not role.is_assignable():
@@ -187,7 +200,9 @@ class _RoleView(discord.ui.LayoutView):
         self.guild = guild
         self.owner = owner
         self.ephemeral = ephemeral
-        self.role_id: int | None = None
+        limited = _limited_roles(owner)
+        # Si solo puede ajustar un rol, no hay nada que elegir.
+        self.role_id: int | None = limited[0].id if limited is not None and len(limited) == 1 else None
         self.notice = ""
         self.busy = False
         self.message: discord.Message | None = None
@@ -201,14 +216,26 @@ class _RoleView(discord.ui.LayoutView):
 
     def _role_select(self, placeholder: str) -> discord.ui.ActionRow:
         role = self.role
-        select = discord.ui.RoleSelect(
-            placeholder=placeholder,
-            default_values=[role] if role is not None else [],
-            disabled=self.busy,
-        )
+        limited = _limited_roles(self.owner)
+        select: discord.ui.Select | discord.ui.RoleSelect
+        if limited and len(limited) <= MAX_OPTIONS:
+            select = discord.ui.Select(
+                placeholder=placeholder,
+                options=[
+                    discord.SelectOption(label=item.name, value=str(item.id), default=item == role) for item in limited
+                ],
+                disabled=self.busy,
+            )
+        else:
+            select = discord.ui.RoleSelect(
+                placeholder=placeholder,
+                default_values=[role] if role is not None else [],
+                disabled=self.busy,
+            )
 
         async def callback(interaction: discord.Interaction) -> None:
-            self.role_id = select.values[0].id if select.values else None
+            value = select.values[0] if select.values else None
+            self.role_id = value.id if isinstance(value, discord.Role) else int(value) if value else None
             await self.on_role_changed(interaction)
 
         select.callback = callback
@@ -330,7 +357,8 @@ class RolesPanelView(_RoleView):
 
     def __init__(self, guild: discord.Guild, owner: discord.Member, role: discord.Role | None = None) -> None:
         super().__init__(guild, owner, ephemeral=False)
-        self.role_id = role.id if role is not None else None
+        if role is not None:
+            self.role_id = role.id
         self.user_ids: list[int] = []
         self.group_ids: list[int] = []  # otros roles elegidos: cuentan todos sus miembros
         self.page = 0

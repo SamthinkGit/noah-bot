@@ -141,8 +141,12 @@ personas (o a todos los miembros de otro rol) y vaciarlo.
 Con **clic derecho en un mensaje → Aplicaciones → Reacciones a rol** se añade o quita un rol a
 todos los que hayan reaccionado, con filtro por emoji.
 
-Hace falta *Gestionar roles*, tanto para quien lo usa como para Noah, y el rol debe estar por
-debajo del de ambos.
+Lo puede usar quien tenga el permiso en `.noah staff`. Desde ahí, en **Roles**, el dueño también
+puede dejar que un rol ajuste solo unos roles concretos (p. ej. RRPP → Lista): vale para el panel y
+para el clic derecho, y solo ven esos roles.
+
+Nadie puede ajustar un rol a la altura o por encima del suyo; en una delegación cuenta el rol que la
+tiene, no el más alto de la persona. Noah necesita *Gestionar roles* y tener su rol por encima.
 
 ---
 
@@ -153,7 +157,8 @@ debajo del de ambos.
 - Elegir qué personas y roles cuentan como **staff**.
 - Marcar, módulo a módulo, qué comandos restringidos puede usar el **staff**, cuáles son un
   extra de los **admins** y cuáles son **solo del dueño**.
-- Quitar de golpe todos los permisos a los admins y al staff.
+- En **Roles**, elegir qué roles pueden ajustar otros roles concretos.
+- Quitar de golpe todos los permisos a los admins y al staff, y las delegaciones de roles.
 
 Todo empieza siendo solo del dueño. Los admins tienen siempre lo mismo que el staff, más sus
 extras; los dueños siempre pueden todo. Las listas propias de la cartelera, los eventos, Guard y

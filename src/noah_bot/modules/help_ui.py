@@ -136,13 +136,17 @@ def _can_see(user: discord.abc.User | None, entry: HelpEntry) -> bool:
     """Un comando restringido solo se enseña a quien puede usarlo ahora mismo."""
     permission = st.permission_for_usage(entry.usage)
     if permission is not None:
-        return st.can(user, permission.key)
+        return st.can(user, permission.key) or (
+            permission.key == "roles.manage" and bool(st.delegated_roles(user))
+        )
     # Sin permiso propio: ayudas de módulo o `autogami vault`.
     return st.is_owner(user) or st.is_admin(user)
 
 
 def _can_see_text(user: discord.abc.User | None, module: HelpModule) -> bool:
-    return st.is_owner(user) or st.is_admin(user) or st.can_any(user, module.key)
+    return st.is_owner(user) or st.is_admin(user) or st.can_any(user, module.key) or (
+        module.key == "roles" and bool(st.delegated_roles(user))
+    )
 
 
 # ---------------------------------------------------------------------------

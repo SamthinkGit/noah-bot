@@ -10,6 +10,9 @@ puede activar o desactivar por separado para los admins y para el staff desde `.
 Lo que no tiene ni admins ni staff es «solo del dueño»: así empieza todo. Los permisos con
 `bot_owner` son del dueño de Noah, no del servidor: solo él los ve en el panel y los reparte.
 
+Aparte están las delegaciones: un rol (p. ej. RRPP) puede usar `.noah roles` solo para unos
+roles concretos (p. ej. Lista), siempre por debajo del suyo. Ver `delegated_roles`.
+
 Un permiso nuevo en `PERMISSIONS` aparece solo en el panel y en la ayuda. `autogami vault`
 no está aquí a propósito: enseña tokens con los que se entra en cuentas de otras personas.
 
@@ -206,7 +209,7 @@ class StaffStore:
     def _read(self, guild_id: int, field: str) -> list[Any]:
         return self._state["guilds"].get(str(guild_id), {}).get(field, [])
 
-    def _write(self, guild_id: int, **fields: list[Any]) -> None:
+    def _write(self, guild_id: int, **fields: Any) -> None:
         with self._lock:
             self._state["guilds"].setdefault(str(guild_id), {}).update(fields)
             self._save()
@@ -253,6 +256,25 @@ class StaffStore:
             released = [key for key, value in changes.items() if not value and self.owner_only(guild_id, key)]
             self.set_allowed(guild_id, STAFF, dict.fromkeys(reserved, False))
             self.set_allowed(guild_id, ADMIN, dict.fromkeys(reserved, False) | dict.fromkeys(released, True))
+
+    # -- Roles que pueden ajustar otros roles --
+
+    def delegations(self, guild_id: int) -> dict[int, list[int]]:
+        """Rol que gestiona → roles que puede ajustar."""
+        stored = self._read(guild_id, "role_delegations") or {}
+        return {int(manager): list(targets) for manager, targets in stored.items()}
+
+    def set_delegation(self, guild_id: int, manager_id: int, target_ids: Iterable[int]) -> None:
+        """Deja a `manager_id` ajustar solo `target_ids`; sin ninguno, se le retira."""
+        with self._lock:
+            stored = {str(manager): targets for manager, targets in self.delegations(guild_id).items()}
+            stored.pop(str(manager_id), None)
+            if targets := sorted(set(target_ids)):
+                stored[str(manager_id)] = targets
+            self._write(guild_id, role_delegations=stored)
+
+    def clear_delegations(self, guild_id: int) -> None:
+        self._write(guild_id, role_delegations={})
 
 
 # Las comprobaciones de los módulos solo reciben a la persona, no el bot: por eso el
@@ -327,6 +349,24 @@ def can(user: discord.abc.User | None, key: str) -> bool:
     if store.allowed(user.guild.id, ADMIN, key) and is_admin(user, permission):
         return True
     return store.allowed(user.guild.id, STAFF, key) and is_listed_staff(user)
+
+
+def delegated_roles(user: discord.abc.User | None) -> list[discord.Role]:
+    """Roles que `user` puede ajustar porque se lo han dado a alguno de los suyos.
+
+    Se compara con el rol que tiene la delegación, no con el más alto de la persona, y cada
+    vez: si alguien reordena los roles, uno que quede por encima deja de contar.
+    """
+    if not isinstance(user, discord.Member) or user.bot:
+        return []
+    delegations = get_store().delegations(user.guild.id)
+    found: set[discord.Role] = set()
+    for manager in user.roles:
+        for target_id in delegations.get(manager.id, ()):
+            target = user.guild.get_role(target_id)
+            if target is not None and target < manager:
+                found.add(target)
+    return sorted(found, reverse=True)
 
 
 def can_any(user: discord.abc.User | None, module: str) -> bool:
