@@ -1218,7 +1218,7 @@ def _poll_view(
             if eligible >= total
             else f"🗳️ {_plural(total, 'voto', 'votos')}"
         )
-        mode = "📈 en directo" if poll.get("live") else "🙈 resultados al cerrar"
+        mode = "📈 en directo" if poll.get("live") else "resultados al cerrar"
         status = f"{participation} · {mode} · anónimo, se puede corregir"
     box.add_item(_text(f"-# {status}"))
     box.add_item(_sep())
@@ -1307,7 +1307,6 @@ class PollModal(discord.ui.Modal):
                 discord.SelectOption(
                     label="Ocultos hasta cerrar",
                     value="hidden",
-                    emoji="🙈",
                     description="Solo se ve cuánta gente ha votado.",
                     default=not live,
                 ),
@@ -1652,7 +1651,7 @@ class PollAdminView(discord.ui.LayoutView):
                 _button(
                     "Ocultar resultados" if live else "Mostrar resultados",
                     self._toggle,
-                    emoji="🙈" if live else "📈",
+                    emoji=None if live else "📈",
                 )
             )
             buttons.append(
@@ -1663,7 +1662,7 @@ class PollAdminView(discord.ui.LayoutView):
             box.add_item(_text("-# Votación cerrada"))
         else:
             box.add_item(
-                _text(f"-# Resultados {'📈 en directo' if live else '🙈 ocultos hasta cerrar'}")
+                _text(f"-# Resultados {'📈 en directo' if live else 'ocultos hasta cerrar'}")
             )
         self.add_item(box)
 
